@@ -11,7 +11,28 @@ site 嘅 lang switch 制（同 lang_code context processor）以 `lang` cookie
 Accept-Language（lang_code context processor 嗰邊都係同一優先次序）。
 """
 
+from django.http import HttpResponse
+
+
 LANG_TO_DJANGO = {'jp': 'ja', 'hk': 'zh-hant', 'en': 'en'}
+
+
+class AircraftGooglebotBlockMiddleware:
+    """阻止 Googlebot 展開逐架 aircraft 頁同連帶嘅重 API request。"""
+
+    BLOCKED_PREFIXES = ('/aircraft', '/api/aircraft', '/api/photo')
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user_agent = request.META.get('HTTP_USER_AGENT', '').lower()
+        if ('googlebot' in user_agent
+                and request.path.startswith(self.BLOCKED_PREFIXES)):
+            response = HttpResponse(status=403)
+            response['X-Robots-Tag'] = 'noindex, nofollow'
+            return response
+        return self.get_response(request)
 
 
 class LegacyLangCookieMiddleware:

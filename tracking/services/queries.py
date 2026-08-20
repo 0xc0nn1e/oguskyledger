@@ -16,6 +16,8 @@ from datetime import date, datetime, timedelta, timezone
 from django.conf import settings
 from django.db import connection
 
+from tracking.services.military import sql_military_condition
+
 from .incidents import detect_heli_cluster
 
 
@@ -342,6 +344,16 @@ def query_stats():
 
         top_icao_7d = top_icao('WHERE p.pass_date >= %s AND p.pass_date <= %s', [start_date, end_date])
         top_icao_db = top_icao('', [])
+        # 美軍機榜直接重用 top_icao：判定條件由 military.py 生成，同 /details filter
+        # 同 push 規則同一真源。全 DB 範圍——軍機本來就疏，剩返 7 日通常得幾架。
+        # 只認美軍（見 military.py 個範圍說明），所以個 i18n 標題寫「美軍機」。
+        mil_top = top_icao(f'WHERE {sql_military_condition("p.icao")}', [])
+        cur.execute(
+            f"""SELECT COUNT(DISTINCT icao) AS n, COUNT(*) AS passes
+                FROM aircraft_passes WHERE {sql_military_condition('icao')}"""
+        )
+        _m = _dict_one(cur) or {}
+        mil_summary = {'aircraft': int(_m.get('n') or 0), 'passes': int(_m.get('passes') or 0)}
 
         cur.execute('SELECT COUNT(*) AS t FROM aircraft_passes')
         db_total = _dict_one(cur)['t']
@@ -528,6 +540,8 @@ def query_stats():
             'busiest_day': rec_busiest_day,
         },
         'compass': {'max': compass_max, 'buckets': compass_buckets},
+        'mil_top': mil_top,
+        'mil_summary': mil_summary,
     }
 
 
@@ -1097,7 +1111,7 @@ def raw_retention_floor_day():
 
 def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
                             operator_filter='', type_filter='', from_filter='',
-                            to_filter='', category_filter=''):
+                            to_filter='', category_filter='', mil_filter=''):
     """`query_rows()` 嘅 retention fallback：由 `aircraft_passes` 砌返同一個 row shape。
 
     **唔可以用 `pass_date = %s`**：`pass_date` 係 build_passes 由 `first_seen` 嘅 JST 日
@@ -1123,6 +1137,12 @@ def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
     # 重疊：pass 未喺日頭前完 且 未到日尾先開始
     params = [start_utc, end_utc]
     having = []
+    # 美軍判定睇 icao 本身，喺呢個 query 度 icao 唔係 aggregate alias，
+    # 但為咗同其餘 filter 一致（呢度全部行 HAVING）都擺埋落 HAVING。
+    if mil_filter == 'mil':
+        having.append(sql_military_condition('icao'))
+    elif mil_filter == 'civ':
+        having.append('NOT ' + sql_military_condition('icao'))
     for alias, val in [
         ('country', country_filter),
         ('operator', operator_filter),
@@ -1192,10 +1212,14 @@ def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
 
 
 def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter='',
-               type_filter='', from_filter='', to_filter='', category_filter=''):
+               type_filter='', from_filter='', to_filter='', category_filter='',
+               mil_filter=''):
     """/details + home today table 用：指定 JST 日嘅 aircraft 聚合（每 ICAO 一行）。
 
     `category_filter` 收 `CATEGORY_GROUPS` 嘅 group key（例如 'heli'），唔係 raw code。
+    `mil_filter` 收 'mil'（只美軍）/ 'civ'（排除美軍）/ ''（唔篩）。
+    留意 'civ' 唔等於「民航」—— 非美軍嘅軍機（例如荷蘭 / 澳洲空軍）都會落喺呢邊，
+    所以 UI label 要寫「排除美軍」而唔可以寫「只睇民航」。
 
     日子老過 raw retention 就自動由 `aircraft_passes` 砌（見 `_query_rows_from_passes`），
     唔會好似以前咁交白卷。
@@ -1204,7 +1228,7 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
     if floor and day_str <= floor:
         return _query_rows_from_passes(
             day_str, sort_key, country_filter, operator_filter,
-            type_filter, from_filter, to_filter, category_filter)
+            type_filter, from_filter, to_filter, category_filter, mil_filter)
     order_by = ALLOWED_SORTS.get(sort_key, ALLOWED_SORTS['last_seen'])
     start_utc, end_utc = jst_day_utc_bounds(day_str)
     conditions = ['s.seen_at >= %s', 's.seen_at < %s']
@@ -1219,6 +1243,12 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
         if val:
             conditions.append(f"COALESCE(NULLIF(TRIM(c.{col}), ''), '-') = %s")
             params.append(val)
+    # 美軍判定純睇 s.icao 個 hex 值，唔使等 registry enrichment，所以擺得落 WHERE
+    # （唔似 category 要用 HAVING）。條件由 military.py 生成，同 Python 側同一真源。
+    if mil_filter == 'mil':
+        conditions.append(sql_military_condition('s.icao'))
+    elif mil_filter == 'civ':
+        conditions.append('NOT ' + sql_military_condition('s.icao'))
     where_clause = ' AND '.join(conditions)
 
     # category 係 aggregate（MAX(...)）出嚟嘅 alias，唔可以放 WHERE，要用 HAVING。

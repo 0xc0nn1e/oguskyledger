@@ -59,6 +59,17 @@
     <label><span id="lbl-cat"></span>
       <select id="catFilter"><option value="" id="opt-all-cat"></option></select>
     </label>
+    {% comment %}
+      軍用 / 民航 filter。選項固定三個（唔似其他 filter 要由 API 攞當日有咩值），
+      因為判定係 ICAO hex 區段，唔係資料入面嘅一個欄。
+    {% endcomment %}
+    <label><span id="lbl-mil"></span>
+      <select id="milFilter">
+        <option value="" id="opt-mil-all"></option>
+        <option value="mil" id="opt-mil-only"></option>
+        <option value="civ" id="opt-mil-civ"></option>
+      </select>
+    </label>
     <label><span id="lbl-from"></span>
       <select id="fromFilter"><option value="" id="opt-all-from"></option></select>
     </label>
@@ -97,6 +108,12 @@
   setTxt('lbl-operator', 'lbl_operator');
   setTxt('lbl-type', 'lbl_type');
   setTxt('lbl-cat', 'lbl_cat', 'CAT');
+  // Fallback 都要寫明「US」：i18n key 一失效就會出返泛稱，
+  // 而「CIVIL」對非美軍軍機（荷蘭 / 澳洲空軍）嚟講係錯嘅標籤。
+  setTxt('lbl-mil', 'lbl_mil', 'US Mil');
+  setTxt('opt-mil-all', 'mil_all', 'ALL');
+  setTxt('opt-mil-only', 'mil_only', 'US MILITARY ONLY');
+  setTxt('opt-mil-civ', 'mil_civ', 'EXCLUDE US MILITARY');
   setTxt('lbl-from', 'lbl_from');
   setTxt('lbl-to', 'lbl_to');
   setTxt('btn-update', 'btn_update');

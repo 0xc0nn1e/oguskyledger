@@ -94,7 +94,7 @@
     function updateClock() {
       const j = getJST();
       document.getElementById('clock').textContent =
-        `${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}:${pad(j.getUTCSeconds())} JPT`;
+        `${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}:${pad(j.getUTCSeconds())} JST`;
       const wd = ['SUN','MON','TUE','WED','THU','FRI','SAT'][j.getUTCDay()];
       document.getElementById('date').textContent =
         `${j.getUTCFullYear()}.${pad(j.getUTCMonth()+1)}.${pad(j.getUTCDate())} · ${wd}`;

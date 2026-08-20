@@ -476,6 +476,13 @@ async function load() {
     renderRoutes('top-routes', r.route_top);
     renderTopIcao('top-icao-7d', r.top_icao_7d);
     renderTopIcao('top-icao-db', r.top_icao_db);
+    renderTopIcao('top-mil', r.mil_top);
+    // 摘要一行：幾多架、幾多次通過。低數字都要出，唔好淨係得個空榜。
+    const ms = document.getElementById('mil-sum');
+    if (ms && r.mil_summary) {
+      ms.textContent = (T.stats_mil_sum || '{n} aircraft · {p} passes')
+        .replace('{n}', r.mil_summary.aircraft).replace('{p}', r.mil_summary.passes);
+    }
     renderRecords(r);
     renderCompass(r.compass);
     renderCoverage(r.coverage);

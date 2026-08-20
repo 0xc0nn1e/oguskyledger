@@ -13,10 +13,11 @@ from django.db import models
 
 class PushRule(models.Model):
     label = models.CharField(max_length=64, help_text='顯示名，會用喺 push message 開頭')
-    callsign_prefixes = models.CharField(max_length=128, help_text='逗號分隔嘅 match 值，例如 callsign 用 HKE,UO；type 用 A380；icao 用 hex')
+    callsign_prefixes = models.CharField(max_length=128, help_text='逗號分隔嘅 match 值，例如 callsign 用 HKE,UO；type 用 A380；icao 用 hex；military 用 US 或 ANY（只認美軍）')
     match_type = models.CharField(
         max_length=16, default='callsign',
-        help_text='match 邊個欄：callsign / icao / registration / type / route / country',
+        help_text='match 邊個欄：callsign / icao / registration / type / route / country；'
+             'military 唔比欄位，值填 US 或 ANY（由 ICAO hex 區段判定，只認美軍）',
     )
     enabled = models.BooleanField(default=True)
 

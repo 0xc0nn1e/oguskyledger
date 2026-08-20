@@ -159,6 +159,25 @@ body { overflow:hidden; }
   border-color:rgba(127,255,212,0.2)!important;
 }
 
+/* 日本機場：管制塔 icon 係靜態地標，顏色同大小按機場級別區分。
+   marker zIndexOffset 比飛機低，hover tooltip 先提供名稱，平時唔霸地圖。 */
+.airport-icon {
+  background:none; border:none; color:var(--x-muted); opacity:0.78;
+  filter:drop-shadow(0 0 2px #050a0d);
+}
+.airport-icon svg { display:block; overflow:visible; }
+.airport-icon:hover { opacity:1; filter:drop-shadow(0 0 4px currentColor); }
+.airport-large { color:var(--amber); }
+.airport-medium { color:var(--mint); }
+.airport-small { color:var(--muted); opacity:0.62; }
+.airport-tip {
+  background:rgba(5,10,13,0.94)!important; border:var(--border)!important;
+  color:var(--mint)!important; font-size:10px; letter-spacing:0.4px; border-radius:4px;
+}
+.airport-tip::before { display:none!important; }
+.airport-tip b { color:var(--mint-light); }
+.airport-tip .k { color:var(--amber); }
+
 /* 飛機 icon */
 .ac-icon { background:none; border:none; overflow:visible; }
 .ac-wrap { position:relative; width:26px; height:26px; transition:opacity 0.5s linear; }
@@ -189,6 +208,9 @@ body { overflow:hidden; }
 .ac-lbl .fl { font-size:10px; letter-spacing:0.5px; color:var(--mint-light); }
 .ac-lbl .al { font-size:9px; letter-spacing:0.5px; color:var(--amber); }
 .ac-lbl .tag { font-size:8px; letter-spacing:1px; color:#ff5b5b; font-weight:700; }
+/* 軍機 badge：特登唔用紅（留返畀 emergency），用薄荷綠同機身高度色分得開。
+   機身本身照舊跟高度色階，唔覆蓋 —— 唔想為咗標軍機而犧牲高度資訊。 */
+.ac-lbl .tag.mil { color:var(--mint); }
 
 /* tooltip + popup */
 .ac-tip {

@@ -109,6 +109,7 @@
     未登入嘅訪客個 HTML 根本冇下面呢句，睇 view-source 都搵唔到座標。
   {% endcomment %}
   {% if rx_home_json %}window.RX_HOME = {{ rx_home_json|safe }};{% endif %}
+  window.JAPAN_AIRPORTS_URL = "{% static 'data/japan-airports.json' %}";
   setTxt('wx-cloud', 'map_wx_cloud', 'CLOUD');
   setTxt('wx-rain', 'map_wx_rain', 'RAIN');
   setTxt('wx-wind', 'map_wx_wind', 'WIND');

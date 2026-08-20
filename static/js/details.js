@@ -148,6 +148,7 @@ const countryFilter = document.getElementById('countryFilter');
 const operatorFilter = document.getElementById('operatorFilter');
 const typeFilter = document.getElementById('typeFilter');
 const catFilter = document.getElementById('catFilter');
+const milFilter = document.getElementById('milFilter');
 const fromFilter = document.getElementById('fromFilter');
 const toFilter = document.getElementById('toFilter');
 
@@ -279,7 +280,8 @@ function detailsURL(page) {
   const qs = new URLSearchParams({
     day: day.value, sort: sort.value,
     country: countryFilter.value, operator: operatorFilter.value, type: typeFilter.value,
-    cat: catFilter.value, from: fromFilter.value, to: toFilter.value, page: page,
+    cat: catFilter.value, mil: milFilter.value,
+    from: fromFilter.value, to: toFilter.value, page: page,
   });
   return '/api/today?' + qs.toString();
 }
@@ -320,6 +322,7 @@ countryFilter.addEventListener('change', reload);
 operatorFilter.addEventListener('change', reload);
 typeFilter.addEventListener('change', reload);
 catFilter.addEventListener('change', reload);
+milFilter.addEventListener('change', reload);
 fromFilter.addEventListener('change', reload);
 toFilter.addEventListener('change', reload);
 datePicker.addEventListener('click', () => setCalendarOpen(calendarPopover.hidden));

@@ -54,6 +54,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    # robots.txt 之外即時截停已經展開緊 aircraft 頁嘅 Googlebot request。
+    'web.middleware.AircraftGooglebotBlockMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     # 要喺 LocaleMiddleware 之前：將 legacy `lang` cookie 補做 django_language
     'web.middleware.LegacyLangCookieMiddleware',
@@ -97,7 +99,19 @@ DATABASES = {
         'PASSWORD': _mysql['password'],
         'HOST': _mysql['host'],
         'PORT': str(_mysql['port']),
-        'OPTIONS': {'charset': 'utf8mb4'},
+        # gunicorn 得兩個 sync worker；各自留住一條 MySQL connection，避免 backfill
+        # 有負載時每個 web request 都重新做 connect handshake。
+        'CONN_MAX_AGE': None,
+        'CONN_HEALTH_CHECKS': True,
+        # Web request 唔可以無限等 MySQL socket：registry / SiteConfig 遇 table lock
+        # 或半死 connection 時，寧願 5 秒內回 optional fallback，都唔好拖到
+        # gunicorn 30 秒 timeout 殺 worker。背景 ingest 仍用 src/db.py 嘅長 timeout。
+        'OPTIONS': {
+            'charset': 'utf8mb4',
+            'connect_timeout': 3,
+            'read_timeout': 5,
+            'write_timeout': 5,
+        },
     },
 }
 

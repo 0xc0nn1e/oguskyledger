@@ -1,0 +1,2520 @@
+{
+  "source": "OurAirports airports.csv",
+  "source_url": "https://ourairports.com/data/",
+  "generated_at": "2026-08-19",
+  "license": "Public Domain",
+  "filter": "iso_country=JP; type in large_airport, medium_airport, small_airport",
+  "airports": [
+    {
+      "code": "RJAA",
+      "iata": "NRT",
+      "name": "Narita International Airport",
+      "city": "Narita",
+      "lat": 35.76858,
+      "lon": 140.388714,
+      "type": "large"
+    },
+    {
+      "code": "RJAH",
+      "iata": "IBR",
+      "name": "Ibaraki Airport",
+      "city": "Omitama",
+      "lat": 36.181456,
+      "lon": 140.414434,
+      "type": "large"
+    },
+    {
+      "code": "RJBB",
+      "iata": "KIX",
+      "name": "Kansai International Airport",
+      "city": "Osaka",
+      "lat": 34.427299,
+      "lon": 135.244003,
+      "type": "large"
+    },
+    {
+      "code": "RJBE",
+      "iata": "UKB",
+      "name": "Kobe Airport",
+      "city": "Kobe",
+      "lat": 34.632801,
+      "lon": 135.223999,
+      "type": "large"
+    },
+    {
+      "code": "RJCC",
+      "iata": "CTS",
+      "name": "New Chitose Airport",
+      "city": "Sapporo",
+      "lat": 42.774753,
+      "lon": 141.690414,
+      "type": "large"
+    },
+    {
+      "code": "RJCH",
+      "iata": "HKD",
+      "name": "Hakodate Airport",
+      "city": "Hakodate",
+      "lat": 41.77,
+      "lon": 140.822006,
+      "type": "large"
+    },
+    {
+      "code": "RJFF",
+      "iata": "FUK",
+      "name": "Fukuoka Airport",
+      "city": "Fukuoka",
+      "lat": 33.585899,
+      "lon": 130.451004,
+      "type": "large"
+    },
+    {
+      "code": "RJFK",
+      "iata": "KOJ",
+      "name": "Kagoshima Airport",
+      "city": "Kagoshima",
+      "lat": 31.8034,
+      "lon": 130.718994,
+      "type": "large"
+    },
+    {
+      "code": "RJFM",
+      "iata": "KMI",
+      "name": "Miyazaki Airport",
+      "city": "Miyazaki",
+      "lat": 31.877199,
+      "lon": 131.449005,
+      "type": "large"
+    },
+    {
+      "code": "RJFR",
+      "iata": "KKJ",
+      "name": "Kitakyushu Airport",
+      "city": "Kitakyushu",
+      "lat": 33.845901,
+      "lon": 131.035004,
+      "type": "large"
+    },
+    {
+      "code": "RJFS",
+      "iata": "HSG",
+      "name": "Kyushu Saga International Airport",
+      "city": "Saga",
+      "lat": 33.1497,
+      "lon": 130.302002,
+      "type": "large"
+    },
+    {
+      "code": "RJFT",
+      "iata": "KMJ",
+      "name": "Kumamoto Airport",
+      "city": "Kumamoto",
+      "lat": 32.837299,
+      "lon": 130.854996,
+      "type": "large"
+    },
+    {
+      "code": "RJFU",
+      "iata": "NGS",
+      "name": "Nagasaki Airport",
+      "city": "Nagasaki",
+      "lat": 32.916901,
+      "lon": 129.914001,
+      "type": "large"
+    },
+    {
+      "code": "RJGG",
+      "iata": "NGO",
+      "name": "Chubu Centrair International Airport",
+      "city": "Tokoname",
+      "lat": 34.858398,
+      "lon": 136.804993,
+      "type": "large"
+    },
+    {
+      "code": "RJNK",
+      "iata": "KMQ",
+      "name": "Komatsu Airport / JASDF Komatsu Air Base",
+      "city": "Kanazawa",
+      "lat": 36.393407,
+      "lon": 136.406895,
+      "type": "large"
+    },
+    {
+      "code": "RJNS",
+      "iata": "FSZ",
+      "name": "Mount Fuji Shizuoka Airport",
+      "city": "Makinohara / Shimada",
+      "lat": 34.795022,
+      "lon": 138.190976,
+      "type": "large"
+    },
+    {
+      "code": "RJOA",
+      "iata": "HIJ",
+      "name": "Hiroshima Airport",
+      "city": "Hiroshima",
+      "lat": 34.4361,
+      "lon": 132.919006,
+      "type": "large"
+    },
+    {
+      "code": "RJOB",
+      "iata": "OKJ",
+      "name": "Okayama Momotaro Airport",
+      "city": "Okayama",
+      "lat": 34.756901,
+      "lon": 133.854996,
+      "type": "large"
+    },
+    {
+      "code": "RJOK",
+      "iata": "KCZ",
+      "name": "Kochi Ryoma Airport",
+      "city": "Nankoku",
+      "lat": 33.545217,
+      "lon": 133.670166,
+      "type": "large"
+    },
+    {
+      "code": "RJOM",
+      "iata": "MYJ",
+      "name": "Matsuyama Airport",
+      "city": "Matsuyama",
+      "lat": 33.826893,
+      "lon": 132.700114,
+      "type": "large"
+    },
+    {
+      "code": "RJOO",
+      "iata": "ITM",
+      "name": "Osaka Itami International Airport",
+      "city": "Osaka",
+      "lat": 34.780853,
+      "lon": 135.440829,
+      "type": "large"
+    },
+    {
+      "code": "RJOS",
+      "iata": "TKS",
+      "name": "Tokushima Awaodori Airport / JMSDF Tokushima Air Base",
+      "city": "Tokushima",
+      "lat": 34.132559,
+      "lon": 134.607816,
+      "type": "large"
+    },
+    {
+      "code": "RJOT",
+      "iata": "TAK",
+      "name": "Takamatsu Airport",
+      "city": "Takamatsu",
+      "lat": 34.214963,
+      "lon": 134.015454,
+      "type": "large"
+    },
+    {
+      "code": "RJSA",
+      "iata": "AOJ",
+      "name": "Aomori Airport",
+      "city": "Aomori",
+      "lat": 40.733777,
+      "lon": 140.689477,
+      "type": "large"
+    },
+    {
+      "code": "RJSN",
+      "iata": "KIJ",
+      "name": "Niigata Airport",
+      "city": "Niigata",
+      "lat": 37.954166,
+      "lon": 139.112189,
+      "type": "large"
+    },
+    {
+      "code": "RJSS",
+      "iata": "SDJ",
+      "name": "Sendai Airport",
+      "city": "Natori",
+      "lat": 38.139702,
+      "lon": 140.917007,
+      "type": "large"
+    },
+    {
+      "code": "RJTT",
+      "iata": "HND",
+      "name": "Tokyo Haneda International Airport",
+      "city": "Tokyo",
+      "lat": 35.549678,
+      "lon": 139.786958,
+      "type": "large"
+    },
+    {
+      "code": "ROAH",
+      "iata": "OKA",
+      "name": "Naha International Airport",
+      "city": "Naha",
+      "lat": 26.192437,
+      "lon": 127.639804,
+      "type": "large"
+    },
+    {
+      "code": "RODN",
+      "iata": "DNA",
+      "name": "Kadena Air Base",
+      "city": "Okinawa",
+      "lat": 26.351667,
+      "lon": 127.769444,
+      "type": "large"
+    },
+    {
+      "code": "RJAF",
+      "iata": "MMJ",
+      "name": "Shinshu-Matsumoto Airport",
+      "city": "Matsumoto",
+      "lat": 36.166801,
+      "lon": 137.923004,
+      "type": "medium"
+    },
+    {
+      "code": "RJAW",
+      "iata": "IWO",
+      "name": "Ioto (Iwo Jima) Airbase",
+      "city": "Ogasawara",
+      "lat": 24.784153,
+      "lon": 141.32261,
+      "type": "medium"
+    },
+    {
+      "code": "RJBD",
+      "iata": "SHM",
+      "name": "Nanki Shirahama Airport",
+      "city": "Shirahama",
+      "lat": 33.662201,
+      "lon": 135.363998,
+      "type": "medium"
+    },
+    {
+      "code": "RJBT",
+      "iata": "TJH",
+      "name": "Konotori Tajima Airport",
+      "city": "Toyooka",
+      "lat": 35.512798,
+      "lon": 134.787003,
+      "type": "medium"
+    },
+    {
+      "code": "RJCB",
+      "iata": "OBO",
+      "name": "Tokachi-Obihiro Airport",
+      "city": "Obihiro",
+      "lat": 42.733299,
+      "lon": 143.216995,
+      "type": "medium"
+    },
+    {
+      "code": "RJCJ",
+      "iata": null,
+      "name": "JASDF Chitose Air Base",
+      "city": "Chitose",
+      "lat": 42.794498,
+      "lon": 141.666,
+      "type": "medium"
+    },
+    {
+      "code": "RJCK",
+      "iata": "KUH",
+      "name": "Kushiro Airport",
+      "city": "Kushiro",
+      "lat": 43.041,
+      "lon": 144.192993,
+      "type": "medium"
+    },
+    {
+      "code": "RJCM",
+      "iata": "MMB",
+      "name": "Memanbetsu Airport",
+      "city": "Ōzora",
+      "lat": 43.8806,
+      "lon": 144.164001,
+      "type": "medium"
+    },
+    {
+      "code": "RJCN",
+      "iata": "SHB",
+      "name": "Nakashibetsu Airport",
+      "city": "Nakashibetsu",
+      "lat": 43.577499,
+      "lon": 144.960007,
+      "type": "medium"
+    },
+    {
+      "code": "RJCO",
+      "iata": "OKD",
+      "name": "Sapporo Okadama Airport",
+      "city": "Sapporo",
+      "lat": 43.117447,
+      "lon": 141.38134,
+      "type": "medium"
+    },
+    {
+      "code": "RJCS",
+      "iata": null,
+      "name": "JASDF Kenebetsu Airfield",
+      "city": "Betsukai",
+      "lat": 43.425154,
+      "lon": 144.741354,
+      "type": "medium"
+    },
+    {
+      "code": "RJCT",
+      "iata": null,
+      "name": "Tokachi Airport",
+      "city": "Obihiro",
+      "lat": 42.890499,
+      "lon": 143.158005,
+      "type": "medium"
+    },
+    {
+      "code": "RJCW",
+      "iata": "WKJ",
+      "name": "Wakkanai Airport",
+      "city": "Wakkanai",
+      "lat": 45.404202,
+      "lon": 141.800995,
+      "type": "medium"
+    },
+    {
+      "code": "RJDA",
+      "iata": "AXJ",
+      "name": "Amakusa Airport",
+      "city": "Amakusa",
+      "lat": 32.482498,
+      "lon": 130.158997,
+      "type": "medium"
+    },
+    {
+      "code": "RJDB",
+      "iata": "IKI",
+      "name": "Iki Airport",
+      "city": "Iki",
+      "lat": 33.749001,
+      "lon": 129.785004,
+      "type": "medium"
+    },
+    {
+      "code": "RJDC",
+      "iata": "UBJ",
+      "name": "Yamaguchi Ube Airport",
+      "city": "Ube",
+      "lat": 33.93,
+      "lon": 131.279007,
+      "type": "medium"
+    },
+    {
+      "code": "RJDT",
+      "iata": "TSJ",
+      "name": "Tsushima Airport",
+      "city": "Tsushima",
+      "lat": 34.284901,
+      "lon": 129.330994,
+      "type": "medium"
+    },
+    {
+      "code": "RJEB",
+      "iata": "MBE",
+      "name": "Monbetsu Airport",
+      "city": "Monbetsu",
+      "lat": 44.303902,
+      "lon": 143.404007,
+      "type": "medium"
+    },
+    {
+      "code": "RJEC",
+      "iata": "AKJ",
+      "name": "Asahikawa Airport",
+      "city": "Higashikagura",
+      "lat": 43.670799,
+      "lon": 142.447006,
+      "type": "medium"
+    },
+    {
+      "code": "RJEO",
+      "iata": "OIR",
+      "name": "Okushiri Airport",
+      "city": "Okushiri Island",
+      "lat": 42.071701,
+      "lon": 139.432999,
+      "type": "medium"
+    },
+    {
+      "code": "RJER",
+      "iata": "RIS",
+      "name": "Rishiri Airport",
+      "city": "Rishiri",
+      "lat": 45.242001,
+      "lon": 141.186005,
+      "type": "medium"
+    },
+    {
+      "code": "RJFA",
+      "iata": null,
+      "name": "JASDF Ashiya Air Base",
+      "city": "Ashiya",
+      "lat": 33.883099,
+      "lon": 130.653,
+      "type": "medium"
+    },
+    {
+      "code": "RJFC",
+      "iata": "KUM",
+      "name": "Yakushima Airport",
+      "city": "Yakushima",
+      "lat": 30.385599,
+      "lon": 130.658997,
+      "type": "medium"
+    },
+    {
+      "code": "RJFE",
+      "iata": "FUJ",
+      "name": "Fukue Airport",
+      "city": "Goto",
+      "lat": 32.666302,
+      "lon": 128.832993,
+      "type": "medium"
+    },
+    {
+      "code": "RJFG",
+      "iata": "TNE",
+      "name": "New Tanegashima Airport",
+      "city": "Tanegashima",
+      "lat": 30.605101,
+      "lon": 130.990997,
+      "type": "medium"
+    },
+    {
+      "code": "RJFO",
+      "iata": "OIT",
+      "name": "Oita Airport",
+      "city": "Oita",
+      "lat": 33.479401,
+      "lon": 131.737,
+      "type": "medium"
+    },
+    {
+      "code": "RJFY",
+      "iata": null,
+      "name": "JMSDF Kanoya Air Base",
+      "city": "Kanoya",
+      "lat": 31.36672,
+      "lon": 130.838805,
+      "type": "medium"
+    },
+    {
+      "code": "RJFZ",
+      "iata": null,
+      "name": "JASDF Tsuiki Air Base",
+      "city": "Tsuiki",
+      "lat": 33.685001,
+      "lon": 131.039993,
+      "type": "medium"
+    },
+    {
+      "code": "RJKA",
+      "iata": "ASJ",
+      "name": "Amami Airport",
+      "city": "Amami",
+      "lat": 28.430599,
+      "lon": 129.712997,
+      "type": "medium"
+    },
+    {
+      "code": "RJKB",
+      "iata": "OKE",
+      "name": "Okinoerabu Airport",
+      "city": "Wadomari",
+      "lat": 27.431604,
+      "lon": 128.705564,
+      "type": "medium"
+    },
+    {
+      "code": "RJKI",
+      "iata": "KKX",
+      "name": "Kikai Airport",
+      "city": "Kikai",
+      "lat": 28.321301,
+      "lon": 129.927994,
+      "type": "medium"
+    },
+    {
+      "code": "RJKN",
+      "iata": "TKN",
+      "name": "Tokunoshima Airport",
+      "city": "Amagi",
+      "lat": 27.836382,
+      "lon": 128.881356,
+      "type": "medium"
+    },
+    {
+      "code": "RJNA",
+      "iata": "NKM",
+      "name": "Nagoya Airport / JASDF Komaki Air Base",
+      "city": "Nagoya",
+      "lat": 35.255759,
+      "lon": 136.924095,
+      "type": "medium"
+    },
+    {
+      "code": "RJNF",
+      "iata": "FKJ",
+      "name": "Fukui Airport",
+      "city": "Fukui",
+      "lat": 36.142799,
+      "lon": 136.223999,
+      "type": "medium"
+    },
+    {
+      "code": "RJNG",
+      "iata": "QGU",
+      "name": "Gifu Airport",
+      "city": "Gifu",
+      "lat": 35.3941,
+      "lon": 136.869995,
+      "type": "medium"
+    },
+    {
+      "code": "RJNH",
+      "iata": null,
+      "name": "JASDF Hamamatsu Air Base",
+      "city": "Hamamatsu",
+      "lat": 34.750198,
+      "lon": 137.703003,
+      "type": "medium"
+    },
+    {
+      "code": "RJNO",
+      "iata": "OKI",
+      "name": "Oki Global Geopark Airport",
+      "city": "Okinoshima",
+      "lat": 36.178388,
+      "lon": 133.323566,
+      "type": "medium"
+    },
+    {
+      "code": "RJNT",
+      "iata": "TOY",
+      "name": "Toyama Kitokito Airport",
+      "city": "Toyama",
+      "lat": 36.648416,
+      "lon": 137.187359,
+      "type": "medium"
+    },
+    {
+      "code": "RJNW",
+      "iata": "NTQ",
+      "name": "Noto Satoyama Airport",
+      "city": "Wajima",
+      "lat": 37.293098,
+      "lon": 136.962006,
+      "type": "medium"
+    },
+    {
+      "code": "RJNY",
+      "iata": null,
+      "name": "JASDF Shizuhama Air Base",
+      "city": "Yaizu",
+      "lat": 34.812801,
+      "lon": 138.298004,
+      "type": "medium"
+    },
+    {
+      "code": "RJOC",
+      "iata": "IZO",
+      "name": "Izumo Enmusubi Airport",
+      "city": "Izumo",
+      "lat": 35.413601,
+      "lon": 132.889999,
+      "type": "medium"
+    },
+    {
+      "code": "RJOF",
+      "iata": null,
+      "name": "JASDF Hofu Airfield",
+      "city": "Hofu",
+      "lat": 34.034746,
+      "lon": 131.548716,
+      "type": "medium"
+    },
+    {
+      "code": "RJOH",
+      "iata": "YGJ",
+      "name": "Yonago Kitaro Airport / JASDF Miho Air Base",
+      "city": "Yonago",
+      "lat": 35.492199,
+      "lon": 133.235992,
+      "type": "medium"
+    },
+    {
+      "code": "RJOI",
+      "iata": "IWK",
+      "name": "Iwakuni Kintaikyo Airport",
+      "city": "Iwakuni",
+      "lat": 34.146333,
+      "lon": 132.247238,
+      "type": "medium"
+    },
+    {
+      "code": "RJOR",
+      "iata": "TTJ",
+      "name": "Tottori Sand Dunes Conan Airport",
+      "city": "Tottori",
+      "lat": 35.530058,
+      "lon": 134.165023,
+      "type": "medium"
+    },
+    {
+      "code": "RJOW",
+      "iata": "IWJ",
+      "name": "Iwami Airport",
+      "city": "Masuda",
+      "lat": 34.676399,
+      "lon": 131.789993,
+      "type": "medium"
+    },
+    {
+      "code": "RJOY",
+      "iata": null,
+      "name": "Yao Airport",
+      "city": "Yao",
+      "lat": 34.596298,
+      "lon": 135.602997,
+      "type": "medium"
+    },
+    {
+      "code": "RJSC",
+      "iata": "GAJ",
+      "name": "Yamagata Airport",
+      "city": "Higashine",
+      "lat": 38.4119,
+      "lon": 140.371002,
+      "type": "medium"
+    },
+    {
+      "code": "RJSD",
+      "iata": "SDS",
+      "name": "Sado Airport",
+      "city": "Sado",
+      "lat": 38.0602,
+      "lon": 138.414001,
+      "type": "medium"
+    },
+    {
+      "code": "RJSF",
+      "iata": "FKS",
+      "name": "Fukushima Airport",
+      "city": "Sukagawa",
+      "lat": 37.227402,
+      "lon": 140.431,
+      "type": "medium"
+    },
+    {
+      "code": "RJSH",
+      "iata": "HHE",
+      "name": "JMSDF Hachinohe Air Base / Hachinohe Airport",
+      "city": "Hachinohe",
+      "lat": 40.551181,
+      "lon": 141.465428,
+      "type": "medium"
+    },
+    {
+      "code": "RJSI",
+      "iata": "HNA",
+      "name": "Iwate Hanamaki Airport",
+      "city": "Hanamaki",
+      "lat": 39.4286,
+      "lon": 141.134995,
+      "type": "medium"
+    },
+    {
+      "code": "RJSK",
+      "iata": "AXT",
+      "name": "Akita Airport",
+      "city": "Akita",
+      "lat": 39.615601,
+      "lon": 140.218994,
+      "type": "medium"
+    },
+    {
+      "code": "RJSM",
+      "iata": "MSJ",
+      "name": "Misawa Airport / Misawa Air Base",
+      "city": "Misawa",
+      "lat": 40.703201,
+      "lon": 141.367996,
+      "type": "medium"
+    },
+    {
+      "code": "RJSR",
+      "iata": "ONJ",
+      "name": "Odate Noshiro Airport",
+      "city": "Kitaakita",
+      "lat": 40.191898,
+      "lon": 140.371002,
+      "type": "medium"
+    },
+    {
+      "code": "RJST",
+      "iata": null,
+      "name": "JASDF Matsushima Air Base",
+      "city": "Ishinomaki",
+      "lat": 38.4049,
+      "lon": 141.220001,
+      "type": "medium"
+    },
+    {
+      "code": "RJSY",
+      "iata": "SYO",
+      "name": "Shonai Airport",
+      "city": "Shonai",
+      "lat": 38.812199,
+      "lon": 139.787003,
+      "type": "medium"
+    },
+    {
+      "code": "RJTA",
+      "iata": "NJA",
+      "name": "JMSDF Atsugi Air Base / Naval Air Facility Atsugi",
+      "city": "Ayase / Yamato",
+      "lat": 35.454601,
+      "lon": 139.449997,
+      "type": "medium"
+    },
+    {
+      "code": "RJTE",
+      "iata": null,
+      "name": "JMSDF Tateyama Air Base",
+      "city": "Tateyama",
+      "lat": 34.987099,
+      "lon": 139.828995,
+      "type": "medium"
+    },
+    {
+      "code": "RJTF",
+      "iata": null,
+      "name": "Chofu Airport",
+      "city": "Chofu",
+      "lat": 35.6717,
+      "lon": 139.528,
+      "type": "medium"
+    },
+    {
+      "code": "RJTH",
+      "iata": "HAC",
+      "name": "Hachijojima Airport",
+      "city": "Hachijojima",
+      "lat": 33.114843,
+      "lon": 139.785645,
+      "type": "medium"
+    },
+    {
+      "code": "RJTJ",
+      "iata": null,
+      "name": "Iruma Air Base",
+      "city": "Sayama",
+      "lat": 35.8419,
+      "lon": 139.410995,
+      "type": "medium"
+    },
+    {
+      "code": "RJTK",
+      "iata": null,
+      "name": "JGSDF Kisarazu Airfield",
+      "city": "Kisarazu",
+      "lat": 35.3983,
+      "lon": 139.910004,
+      "type": "medium"
+    },
+    {
+      "code": "RJTL",
+      "iata": null,
+      "name": "JMSDF Shimofusa Air Base",
+      "city": "Matsudo",
+      "lat": 35.798901,
+      "lon": 140.011002,
+      "type": "medium"
+    },
+    {
+      "code": "RJTO",
+      "iata": "OIM",
+      "name": "Oshima Airport",
+      "city": "Izu Oshima",
+      "lat": 34.782001,
+      "lon": 139.360001,
+      "type": "medium"
+    },
+    {
+      "code": "RJTQ",
+      "iata": "MYE",
+      "name": "Miyakejima Airport",
+      "city": "Miyakejima",
+      "lat": 34.073601,
+      "lon": 139.559998,
+      "type": "medium"
+    },
+    {
+      "code": "RJTU",
+      "iata": null,
+      "name": "Utsunomiya Air Field",
+      "city": "Utsunomiya",
+      "lat": 36.5145,
+      "lon": 139.87101,
+      "type": "medium"
+    },
+    {
+      "code": "RJTY",
+      "iata": "OKO",
+      "name": "Yokota Air Base",
+      "city": "Fussa",
+      "lat": 35.748501,
+      "lon": 139.348007,
+      "type": "medium"
+    },
+    {
+      "code": "ROIG",
+      "iata": "ISG",
+      "name": "New Ishigaki Airport",
+      "city": "Ishigaki",
+      "lat": 24.396389,
+      "lon": 124.245,
+      "type": "medium"
+    },
+    {
+      "code": "ROKJ",
+      "iata": "UEO",
+      "name": "Kumejima Airport",
+      "city": "Kumejima",
+      "lat": 26.363445,
+      "lon": 126.71384,
+      "type": "medium"
+    },
+    {
+      "code": "ROMD",
+      "iata": "MMD",
+      "name": "Minamidaito Airport",
+      "city": "Minamidaito",
+      "lat": 25.8465,
+      "lon": 131.263,
+      "type": "medium"
+    },
+    {
+      "code": "ROMY",
+      "iata": "MMY",
+      "name": "Miyako Airport",
+      "city": "Miyakojima",
+      "lat": 24.782801,
+      "lon": 125.294998,
+      "type": "medium"
+    },
+    {
+      "code": "RORE",
+      "iata": "IEJ",
+      "name": "Iejima Airport",
+      "city": "Ie",
+      "lat": 26.722537,
+      "lon": 127.786801,
+      "type": "medium"
+    },
+    {
+      "code": "RORK",
+      "iata": "KTD",
+      "name": "Kitadaito Airport",
+      "city": "Kitadaitōjima",
+      "lat": 25.9447,
+      "lon": 131.326996,
+      "type": "medium"
+    },
+    {
+      "code": "RORS",
+      "iata": "SHI",
+      "name": "Shimojishima Airport",
+      "city": "Miyakojima",
+      "lat": 24.8267,
+      "lon": 125.144997,
+      "type": "medium"
+    },
+    {
+      "code": "RORT",
+      "iata": "TRA",
+      "name": "Tarama Airport",
+      "city": "Tarama",
+      "lat": 24.653793,
+      "lon": 124.675453,
+      "type": "medium"
+    },
+    {
+      "code": "RORY",
+      "iata": "RNJ",
+      "name": "Yoron Airport",
+      "city": "Yoron",
+      "lat": 27.043847,
+      "lon": 128.401648,
+      "type": "medium"
+    },
+    {
+      "code": "ROTM",
+      "iata": null,
+      "name": "Futenma Marine Corps Air Station",
+      "city": null,
+      "lat": 26.2743,
+      "lon": 127.755997,
+      "type": "medium"
+    },
+    {
+      "code": "ROYN",
+      "iata": "OGN",
+      "name": "Yonaguni Airport",
+      "city": "Yonaguni",
+      "lat": 24.467298,
+      "lon": 122.979827,
+      "type": "medium"
+    },
+    {
+      "code": "JP-0013",
+      "iata": null,
+      "name": "Fukagawa Gliderport",
+      "city": "Fukagawa",
+      "lat": 43.69892,
+      "lon": 142.03745,
+      "type": "small"
+    },
+    {
+      "code": "JP-0019",
+      "iata": null,
+      "name": "JGSDF Camp Horobetsu Airfield",
+      "city": "Noboribetsu",
+      "lat": 42.40013,
+      "lon": 141.088906,
+      "type": "small"
+    },
+    {
+      "code": "JP-0039",
+      "iata": null,
+      "name": "JGSDF Camp Nayoro Airfield and Heliport",
+      "city": "Nayoro",
+      "lat": 44.384575,
+      "lon": 142.442508,
+      "type": "small"
+    },
+    {
+      "code": "JP-0052",
+      "iata": null,
+      "name": "Hokkaido Spaceport",
+      "city": "Bisei",
+      "lat": 42.499971,
+      "lon": 143.441759,
+      "type": "small"
+    },
+    {
+      "code": "JP-0071",
+      "iata": null,
+      "name": "Hokkaido University Yubari River Gliderport",
+      "city": "Ebetsu",
+      "lat": 43.10809,
+      "lon": 141.62755,
+      "type": "small"
+    },
+    {
+      "code": "JP-0090",
+      "iata": null,
+      "name": "Hoei Airstrip",
+      "city": "Akitakata",
+      "lat": 34.624145,
+      "lon": 132.79609,
+      "type": "small"
+    },
+    {
+      "code": "JP-0095",
+      "iata": null,
+      "name": "Tokyo Flight Park Moriya Airstrip",
+      "city": "Moriya",
+      "lat": 35.929944,
+      "lon": 139.974189,
+      "type": "small"
+    },
+    {
+      "code": "JP-0096",
+      "iata": null,
+      "name": "Bando Auxiliary Airfield",
+      "city": "Bando",
+      "lat": 36.015713,
+      "lon": 139.873595,
+      "type": "small"
+    },
+    {
+      "code": "JP-0097",
+      "iata": null,
+      "name": "Sekiyado Gliderport",
+      "city": "Noda",
+      "lat": 36.015574,
+      "lon": 139.816561,
+      "type": "small"
+    },
+    {
+      "code": "JP-0098",
+      "iata": null,
+      "name": "Hoshubana Gliderport",
+      "city": "Kasukabe",
+      "lat": 36.03903,
+      "lon": 139.81066,
+      "type": "small"
+    },
+    {
+      "code": "JP-0099",
+      "iata": null,
+      "name": "Yomiuri Otone Gliderport",
+      "city": "Kazo",
+      "lat": 36.16458,
+      "lon": 139.67117,
+      "type": "small"
+    },
+    {
+      "code": "JP-0100",
+      "iata": null,
+      "name": "Kazo Gliderport",
+      "city": "Kazo",
+      "lat": 36.1866,
+      "lon": 139.61748,
+      "type": "small"
+    },
+    {
+      "code": "JP-0101",
+      "iata": null,
+      "name": "Hanyu Gliderport",
+      "city": "Hanyu",
+      "lat": 36.19942,
+      "lon": 139.6031,
+      "type": "small"
+    },
+    {
+      "code": "JP-0102",
+      "iata": null,
+      "name": "Menuma Gliderport",
+      "city": "Kumagaya",
+      "lat": 36.21338,
+      "lon": 139.41697,
+      "type": "small"
+    },
+    {
+      "code": "JP-0103",
+      "iata": null,
+      "name": "Menuma Number 2 Gliderport",
+      "city": "Kumagaya",
+      "lat": 36.20044,
+      "lon": 139.43405,
+      "type": "small"
+    },
+    {
+      "code": "JP-0104",
+      "iata": null,
+      "name": "Skyfield Watarase",
+      "city": "Tochigi",
+      "lat": 36.251671,
+      "lon": 139.677944,
+      "type": "small"
+    },
+    {
+      "code": "JP-0105",
+      "iata": null,
+      "name": "Itakura Gliderport",
+      "city": "Itakura",
+      "lat": 36.26616,
+      "lon": 139.63388,
+      "type": "small"
+    },
+    {
+      "code": "JP-0106",
+      "iata": null,
+      "name": "Makado Gliderport",
+      "city": "Sano",
+      "lat": 36.2697,
+      "lon": 139.59103,
+      "type": "small"
+    },
+    {
+      "code": "JP-0108",
+      "iata": null,
+      "name": "Kinugawa Gliderport",
+      "city": "Utsunomiya",
+      "lat": 36.68102,
+      "lon": 139.94322,
+      "type": "small"
+    },
+    {
+      "code": "JP-0109",
+      "iata": null,
+      "name": "Oyama Kinu Gliderport",
+      "city": "Oyama",
+      "lat": 36.30085,
+      "lon": 139.90523,
+      "type": "small"
+    },
+    {
+      "code": "JP-0110",
+      "iata": null,
+      "name": "Fujikawa Airstrip",
+      "city": "Shizuoka",
+      "lat": 35.12073,
+      "lon": 138.6318,
+      "type": "small"
+    },
+    {
+      "code": "JP-0111",
+      "iata": null,
+      "name": "Hamakita Gliderport",
+      "city": "Hamamatsu",
+      "lat": 34.83975,
+      "lon": 137.82417,
+      "type": "small"
+    },
+    {
+      "code": "JP-0112",
+      "iata": null,
+      "name": "Okazaki Gliderport",
+      "city": "Okazaki",
+      "lat": 34.94533,
+      "lon": 137.14662,
+      "type": "small"
+    },
+    {
+      "code": "JP-0113",
+      "iata": null,
+      "name": "Kasaoka Air Station",
+      "city": "Kasaoka",
+      "lat": 34.476022,
+      "lon": 133.488961,
+      "type": "small"
+    },
+    {
+      "code": "JP-0114",
+      "iata": null,
+      "name": "Suika Airport",
+      "city": "Hokuei",
+      "lat": 35.4395,
+      "lon": 133.7043,
+      "type": "small"
+    },
+    {
+      "code": "JP-0117",
+      "iata": null,
+      "name": "Urayasu Emergency Runway",
+      "city": "Urayasu",
+      "lat": 35.638194,
+      "lon": 139.935061,
+      "type": "small"
+    },
+    {
+      "code": "JP-0320",
+      "iata": null,
+      "name": "Honda Airport",
+      "city": "Kawajima",
+      "lat": 35.97633,
+      "lon": 139.524125,
+      "type": "small"
+    },
+    {
+      "code": "JP-0329",
+      "iata": null,
+      "name": "Suginohaku Hobby Field Ultralightport",
+      "city": "Akiota",
+      "lat": 34.61506,
+      "lon": 132.27509,
+      "type": "small"
+    },
+    {
+      "code": "JP-0333",
+      "iata": null,
+      "name": "Makabe Gliderport",
+      "city": "Sakuragawa",
+      "lat": 36.26608,
+      "lon": 140.07195,
+      "type": "small"
+    },
+    {
+      "code": "JP-0334",
+      "iata": null,
+      "name": "Nirasaki Gliderport",
+      "city": "Nirasaki",
+      "lat": 35.69042,
+      "lon": 138.46484,
+      "type": "small"
+    },
+    {
+      "code": "JP-0335",
+      "iata": null,
+      "name": "Futaba Airport",
+      "city": "Kai",
+      "lat": 35.68141,
+      "lon": 138.48345,
+      "type": "small"
+    },
+    {
+      "code": "JP-0361",
+      "iata": null,
+      "name": "Iwabuchi Watergate Auxiliary Airfield",
+      "city": "Kita, Tokyo",
+      "lat": 35.782031,
+      "lon": 139.738133,
+      "type": "small"
+    },
+    {
+      "code": "JP-0363",
+      "iata": null,
+      "name": "Isesaki Auxiliary Airfield",
+      "city": "Isesaki",
+      "lat": 36.298871,
+      "lon": 139.158261,
+      "type": "small"
+    },
+    {
+      "code": "JP-0394",
+      "iata": null,
+      "name": "Tokyo Flying Club Airstrip",
+      "city": "Konosu",
+      "lat": 36.03546,
+      "lon": 139.50088,
+      "type": "small"
+    },
+    {
+      "code": "JP-0395",
+      "iata": null,
+      "name": "Mint Airstrip",
+      "city": "Kawajima",
+      "lat": 36.00216,
+      "lon": 139.498,
+      "type": "small"
+    },
+    {
+      "code": "JP-0397",
+      "iata": null,
+      "name": "Yuhikoku Kawajima Airstrip",
+      "city": "Kawajima",
+      "lat": 36.011448,
+      "lon": 139.500289,
+      "type": "small"
+    },
+    {
+      "code": "JP-0400",
+      "iata": null,
+      "name": "Kamisato Gliderport",
+      "city": "Kamisato",
+      "lat": 36.27324,
+      "lon": 139.1518,
+      "type": "small"
+    },
+    {
+      "code": "JP-0401",
+      "iata": null,
+      "name": "Air Wing Motor Paraglider School Osato Landing Area",
+      "city": "Kumagaya",
+      "lat": 36.08799,
+      "lon": 139.43146,
+      "type": "small"
+    },
+    {
+      "code": "JP-0402",
+      "iata": null,
+      "name": "Fukiage Airstrip",
+      "city": "Konosu",
+      "lat": 36.0811,
+      "lon": 139.45908,
+      "type": "small"
+    },
+    {
+      "code": "JP-0403",
+      "iata": null,
+      "name": "Kumagaya Flying Club Osato Airfield",
+      "city": "Kumagaya",
+      "lat": 36.11246,
+      "lon": 139.4131,
+      "type": "small"
+    },
+    {
+      "code": "JP-0422",
+      "iata": null,
+      "name": "Kisogawa Gliderport",
+      "city": "Kaizu",
+      "lat": 35.21016,
+      "lon": 136.67814,
+      "type": "small"
+    },
+    {
+      "code": "JP-0423",
+      "iata": null,
+      "name": "Ono Gliderport",
+      "city": "Ono",
+      "lat": 35.4492,
+      "lon": 136.60299,
+      "type": "small"
+    },
+    {
+      "code": "JP-0424",
+      "iata": null,
+      "name": "Hida Airpark",
+      "city": "Takayama",
+      "lat": 36.17939,
+      "lon": 137.313573,
+      "type": "small"
+    },
+    {
+      "code": "JP-0438",
+      "iata": null,
+      "name": "Tanaka Airstrip",
+      "city": "Tokamachi",
+      "lat": 37.10633,
+      "lon": 138.76491,
+      "type": "small"
+    },
+    {
+      "code": "JP-0449",
+      "iata": null,
+      "name": "Ojima R/C Skyport",
+      "city": "Ota",
+      "lat": 36.23945,
+      "lon": 139.31917,
+      "type": "small"
+    },
+    {
+      "code": "JP-0453",
+      "iata": null,
+      "name": "Yoichi Agricultural Airfield / Appleport Yoichi",
+      "city": "Yoichi",
+      "lat": 43.17089,
+      "lon": 140.80753,
+      "type": "small"
+    },
+    {
+      "code": "JP-0454",
+      "iata": null,
+      "name": "Izena Auxiliary Airfield",
+      "city": "Izena",
+      "lat": 26.93657,
+      "lon": 127.91536,
+      "type": "small"
+    },
+    {
+      "code": "JP-0455",
+      "iata": null,
+      "name": "Kakuda Airfield",
+      "city": "Kakuda",
+      "lat": 38.01017,
+      "lon": 140.80282,
+      "type": "small"
+    },
+    {
+      "code": "JP-0456",
+      "iata": null,
+      "name": "Kuju Gliderport",
+      "city": "Taketa",
+      "lat": 33.03444,
+      "lon": 131.23344,
+      "type": "small"
+    },
+    {
+      "code": "JP-0457",
+      "iata": null,
+      "name": "Shiraoi Gliderport",
+      "city": "Shiraoi",
+      "lat": 42.536824,
+      "lon": 141.254919,
+      "type": "small"
+    },
+    {
+      "code": "JP-0458",
+      "iata": null,
+      "name": "Shintoku Agricultural Airfield",
+      "city": "Shintoku",
+      "lat": 43.07622,
+      "lon": 142.87658,
+      "type": "small"
+    },
+    {
+      "code": "JP-0459",
+      "iata": null,
+      "name": "Skyport Bibai",
+      "city": "Bibai",
+      "lat": 43.38992,
+      "lon": 141.85892,
+      "type": "small"
+    },
+    {
+      "code": "JP-0460",
+      "iata": null,
+      "name": "Kitami Agricultural Airfield / Skyport Kitami",
+      "city": "Kitami",
+      "lat": 43.77998,
+      "lon": 143.73064,
+      "type": "small"
+    },
+    {
+      "code": "JP-0461",
+      "iata": null,
+      "name": "Suwanose-jima Airport",
+      "city": "Toshima",
+      "lat": 29.60624,
+      "lon": 129.70221,
+      "type": "small"
+    },
+    {
+      "code": "JP-0462",
+      "iata": null,
+      "name": "Semine Airstrip",
+      "city": "Kuriyama",
+      "lat": 38.68017,
+      "lon": 141.02163,
+      "type": "small"
+    },
+    {
+      "code": "JP-0463",
+      "iata": null,
+      "name": "Takikawa Sky Park",
+      "city": "Takikawa",
+      "lat": 43.549349,
+      "lon": 141.894103,
+      "type": "small"
+    },
+    {
+      "code": "JP-0465",
+      "iata": null,
+      "name": "Fukushima (Iizaka) Skypark",
+      "city": "Ozaso",
+      "lat": 37.82322,
+      "lon": 140.38767,
+      "type": "small"
+    },
+    {
+      "code": "JP-0466",
+      "iata": null,
+      "name": "Betsukai Flight Park",
+      "city": "Betsukai",
+      "lat": 43.47484,
+      "lon": 144.78309,
+      "type": "small"
+    },
+    {
+      "code": "JP-0467",
+      "iata": null,
+      "name": "Shirakawa Gliderport",
+      "city": "Kumamoto",
+      "lat": 32.776029,
+      "lon": 130.630532,
+      "type": "small"
+    },
+    {
+      "code": "JP-0468",
+      "iata": null,
+      "name": "Aso Auxiliary Airfield",
+      "city": "Aso",
+      "lat": 33.00891,
+      "lon": 131.10005,
+      "type": "small"
+    },
+    {
+      "code": "JP-0469",
+      "iata": null,
+      "name": "Hofu Gliderport",
+      "city": "Hofu",
+      "lat": 34.03937,
+      "lon": 131.54031,
+      "type": "small"
+    },
+    {
+      "code": "JP-0470",
+      "iata": null,
+      "name": "Nagano City Gliderport",
+      "city": "Nagano",
+      "lat": 36.63339,
+      "lon": 138.256073,
+      "type": "small"
+    },
+    {
+      "code": "JP-0471",
+      "iata": null,
+      "name": "Kirigamine Gliderport",
+      "city": "Suwa",
+      "lat": 36.09332,
+      "lon": 138.16283,
+      "type": "small"
+    },
+    {
+      "code": "JP-0472",
+      "iata": null,
+      "name": "Shinshinotsu Gliderport",
+      "city": "Iwamizawa",
+      "lat": 43.2743,
+      "lon": 141.652436,
+      "type": "small"
+    },
+    {
+      "code": "JP-0473",
+      "iata": null,
+      "name": "Toma Skypark Gliderport",
+      "city": "Toma",
+      "lat": 43.87484,
+      "lon": 142.51119,
+      "type": "small"
+    },
+    {
+      "code": "JP-0474",
+      "iata": null,
+      "name": "Biei Gliderport",
+      "city": "Biei",
+      "lat": 43.53125,
+      "lon": 142.56389,
+      "type": "small"
+    },
+    {
+      "code": "JP-0484",
+      "iata": null,
+      "name": "Sengokudaira Auxiliary Airfield",
+      "city": "Eiheiji",
+      "lat": 36.10811,
+      "lon": 136.33646,
+      "type": "small"
+    },
+    {
+      "code": "JP-0591",
+      "iata": null,
+      "name": "Juo Airfield",
+      "city": "Hitachi",
+      "lat": 36.666323,
+      "lon": 140.66923,
+      "type": "small"
+    },
+    {
+      "code": "JP-0592",
+      "iata": null,
+      "name": "Tokai Paraplane Airstrip",
+      "city": "Ena",
+      "lat": 35.33082,
+      "lon": 137.34719,
+      "type": "small"
+    },
+    {
+      "code": "JP-0596",
+      "iata": null,
+      "name": "Fukushima Robot Test Field Minamisoma Runway",
+      "city": "Minamisoma",
+      "lat": 37.632442,
+      "lon": 141.008363,
+      "type": "small"
+    },
+    {
+      "code": "JP-0597",
+      "iata": null,
+      "name": "Fukushima Robot Test Field Namie Runway",
+      "city": "Namie",
+      "lat": 37.50672,
+      "lon": 141.032,
+      "type": "small"
+    },
+    {
+      "code": "JP-0598",
+      "iata": null,
+      "name": "Rifu Morigo Auxiliary Airfield",
+      "city": "Rifu",
+      "lat": 38.35937,
+      "lon": 140.98477,
+      "type": "small"
+    },
+    {
+      "code": "JP-0599",
+      "iata": null,
+      "name": "Abukuma Flying Club Airstrip",
+      "city": "Date",
+      "lat": 37.86812,
+      "lon": 140.604283,
+      "type": "small"
+    },
+    {
+      "code": "JP-0600",
+      "iata": null,
+      "name": "Shirataka Aero Park / Mutsumi Airfield",
+      "city": "Shirataka",
+      "lat": 38.16359,
+      "lon": 140.0619,
+      "type": "small"
+    },
+    {
+      "code": "JP-0601",
+      "iata": null,
+      "name": "Inazawa Auxiliary Microlight Airport",
+      "city": "Daisen",
+      "lat": 39.6158,
+      "lon": 140.40957,
+      "type": "small"
+    },
+    {
+      "code": "JP-0602",
+      "iata": null,
+      "name": "Arakawa Airstrip",
+      "city": "Kosaka",
+      "lat": 40.370013,
+      "lon": 140.735114,
+      "type": "small"
+    },
+    {
+      "code": "JP-0623",
+      "iata": null,
+      "name": "Niikappu Auxiliary Airfield",
+      "city": "Niikappu",
+      "lat": 42.462803,
+      "lon": 142.454649,
+      "type": "small"
+    },
+    {
+      "code": "JP-0626",
+      "iata": null,
+      "name": "Bihoro Air Park",
+      "city": "Bihoro",
+      "lat": 43.81589,
+      "lon": 144.07879,
+      "type": "small"
+    },
+    {
+      "code": "JP-0634",
+      "iata": null,
+      "name": "JGSDF Shinodayama Airfield",
+      "city": "Izumi",
+      "lat": 34.49568,
+      "lon": 135.46242,
+      "type": "small"
+    },
+    {
+      "code": "JP-0635",
+      "iata": null,
+      "name": "JGSDF Aonogahara East Airstrip",
+      "city": "Ono",
+      "lat": 34.89599,
+      "lon": 134.90918,
+      "type": "small"
+    },
+    {
+      "code": "JP-0636",
+      "iata": null,
+      "name": "JGSDF Aonogahara West Airstrip",
+      "city": "Ono",
+      "lat": 34.892392,
+      "lon": 134.904728,
+      "type": "small"
+    },
+    {
+      "code": "JP-0638",
+      "iata": null,
+      "name": "Kisarazu Nakajima Auxiliary Airfield / Kisarazu Heliport",
+      "city": "Kisarazu",
+      "lat": 35.42106,
+      "lon": 139.91993,
+      "type": "small"
+    },
+    {
+      "code": "JP-0648",
+      "iata": null,
+      "name": "Oshino Sky Sports Club",
+      "city": "Oshino",
+      "lat": 35.4651,
+      "lon": 138.86428,
+      "type": "small"
+    },
+    {
+      "code": "JP-0690",
+      "iata": null,
+      "name": "Fukuda Nishidai Airfield",
+      "city": "Abu",
+      "lat": 34.50577,
+      "lon": 131.59634,
+      "type": "small"
+    },
+    {
+      "code": "JP-0707",
+      "iata": null,
+      "name": "Utsunomiya Auxiliary Airfield",
+      "city": "Utsunomiya",
+      "lat": 36.57566,
+      "lon": 139.96614,
+      "type": "small"
+    },
+    {
+      "code": "JP-0743",
+      "iata": null,
+      "name": "Kuge Flying Club Airstrip",
+      "city": "Kumagaya",
+      "lat": 36.10627,
+      "lon": 139.43258,
+      "type": "small"
+    },
+    {
+      "code": "JP-0826",
+      "iata": null,
+      "name": "Locus Lake Biwa Flying Adventure / Lake Biwa MPPG Paraglider Airfield",
+      "city": "Moriyama",
+      "lat": 35.08479,
+      "lon": 135.94852,
+      "type": "small"
+    },
+    {
+      "code": "JP-0829",
+      "iata": null,
+      "name": "JGSDF Osadano Airstrip",
+      "city": "Fukuchiyama",
+      "lat": 35.28523,
+      "lon": 135.18161,
+      "type": "small"
+    },
+    {
+      "code": "JP-0855",
+      "iata": null,
+      "name": "Ryu's Skypark",
+      "city": "Tsu",
+      "lat": 34.638053,
+      "lon": 136.545568,
+      "type": "small"
+    },
+    {
+      "code": "JP-0856",
+      "iata": null,
+      "name": "Kushidagawa Gliderport",
+      "city": "Matsusaka",
+      "lat": 34.59808,
+      "lon": 136.57514,
+      "type": "small"
+    },
+    {
+      "code": "JP-0860",
+      "iata": null,
+      "name": "Namiki Auxiliary Airfield",
+      "city": "Namegata",
+      "lat": 36.11309,
+      "lon": 140.48573,
+      "type": "small"
+    },
+    {
+      "code": "JP-0865",
+      "iata": null,
+      "name": "Akeno Auxiliary Airfield",
+      "city": "Chikusei",
+      "lat": 36.22588,
+      "lon": 140.00184,
+      "type": "small"
+    },
+    {
+      "code": "JP-0874",
+      "iata": null,
+      "name": "Mito Flying Club Airfield",
+      "city": "Mito",
+      "lat": 36.32147,
+      "lon": 140.51258,
+      "type": "small"
+    },
+    {
+      "code": "JP-0876",
+      "iata": null,
+      "name": "Oarai Auxiliary Airfield",
+      "city": "Mito",
+      "lat": 36.30517,
+      "lon": 140.50303,
+      "type": "small"
+    },
+    {
+      "code": "JP-0898",
+      "iata": null,
+      "name": "Izu Flying Club Airfield",
+      "city": "Izu",
+      "lat": 34.99628,
+      "lon": 139.0045,
+      "type": "small"
+    },
+    {
+      "code": "JP-1045",
+      "iata": null,
+      "name": "JGDSF Camp Bihoro Airfield",
+      "city": "Bihoro",
+      "lat": 43.82618,
+      "lon": 144.16707,
+      "type": "small"
+    },
+    {
+      "code": "JP-1131",
+      "iata": null,
+      "name": "Mageshima Airport",
+      "city": "Nishinoomote",
+      "lat": 30.73569,
+      "lon": 130.851216,
+      "type": "small"
+    },
+    {
+      "code": "JP-1184",
+      "iata": null,
+      "name": "Kamishihoro Air Park",
+      "city": "Kamishihoro",
+      "lat": 43.244787,
+      "lon": 143.277673,
+      "type": "small"
+    },
+    {
+      "code": "JP-1185",
+      "iata": null,
+      "name": "Hopeland Airfield",
+      "city": "Makubetsu",
+      "lat": 42.859581,
+      "lon": 143.311721,
+      "type": "small"
+    },
+    {
+      "code": "JP-1186",
+      "iata": null,
+      "name": "Sarobetsu Flight Club Airfield",
+      "city": "Toyotomi",
+      "lat": 45.114106,
+      "lon": 141.654321,
+      "type": "small"
+    },
+    {
+      "code": "JP-1189",
+      "iata": null,
+      "name": "UFO Park Airfield",
+      "city": "Ishikari",
+      "lat": 43.343161,
+      "lon": 141.435487,
+      "type": "small"
+    },
+    {
+      "code": "JP-1226",
+      "iata": null,
+      "name": "Yuri Airstrip",
+      "city": "Yurihonjo",
+      "lat": 39.299205,
+      "lon": 140.054859,
+      "type": "small"
+    },
+    {
+      "code": "JP-1267",
+      "iata": null,
+      "name": "Chiyoda Auxiliary Airstrip",
+      "city": "Kasumigaura",
+      "lat": 36.142082,
+      "lon": 140.253211,
+      "type": "small"
+    },
+    {
+      "code": "JP-1271",
+      "iata": null,
+      "name": "Tashiro Nanohana Airfield",
+      "city": "Odate",
+      "lat": 40.293173,
+      "lon": 140.469894,
+      "type": "small"
+    },
+    {
+      "code": "JP-1303",
+      "iata": null,
+      "name": "Taragi Auxiliary Airfield",
+      "city": "Taragi",
+      "lat": 32.276669,
+      "lon": 130.915607,
+      "type": "small"
+    },
+    {
+      "code": "JP-1333",
+      "iata": null,
+      "name": "Kita-Ariake Auxiliary Airfield",
+      "city": "Shiroishi",
+      "lat": 33.148715,
+      "lon": 130.187592,
+      "type": "small"
+    },
+    {
+      "code": "JP-1334",
+      "iata": null,
+      "name": "Ubuyama Auxiliary Airfield",
+      "city": "Ubuyama",
+      "lat": 32.98732,
+      "lon": 131.209242,
+      "type": "small"
+    },
+    {
+      "code": "JP-1335",
+      "iata": null,
+      "name": "Imari Flying Club Airfield",
+      "city": "Imari",
+      "lat": 33.318118,
+      "lon": 129.997357,
+      "type": "small"
+    },
+    {
+      "code": "JP-1652",
+      "iata": null,
+      "name": "Bekanbe Airfield",
+      "city": "Akkeshi",
+      "lat": 43.32851,
+      "lon": 144.7079,
+      "type": "small"
+    },
+    {
+      "code": "JP-1653",
+      "iata": null,
+      "name": "Yausubetsu Airfield",
+      "city": "Betsukai",
+      "lat": 43.2872,
+      "lon": 144.9978,
+      "type": "small"
+    },
+    {
+      "code": "JP-1660",
+      "iata": null,
+      "name": "Otaki Airfield",
+      "city": "Date",
+      "lat": 42.665802,
+      "lon": 141.101933,
+      "type": "small"
+    },
+    {
+      "code": "JP-1679",
+      "iata": null,
+      "name": "Soratomo Wind Park Gliderport",
+      "city": "Tahara",
+      "lat": 34.66842,
+      "lon": 137.18636,
+      "type": "small"
+    },
+    {
+      "code": "JP-1712",
+      "iata": null,
+      "name": "Ashoro Meto Airfield",
+      "city": "Ashoro",
+      "lat": 43.31811,
+      "lon": 143.43245,
+      "type": "small"
+    },
+    {
+      "code": "JP-1716",
+      "iata": null,
+      "name": "Atsuma Sky Park",
+      "city": "Atsuma",
+      "lat": 42.64362,
+      "lon": 141.87865,
+      "type": "small"
+    },
+    {
+      "code": "JP-1900",
+      "iata": null,
+      "name": "JGSDF Narashino Airfield",
+      "city": "Funabashi",
+      "lat": 35.71426,
+      "lon": 140.06481,
+      "type": "small"
+    },
+    {
+      "code": "JP-1904",
+      "iata": null,
+      "name": "Yoshiigawa Eku Gliderport",
+      "city": "Setouchi",
+      "lat": 34.6744,
+      "lon": 134.07234,
+      "type": "small"
+    },
+    {
+      "code": "JP-1931",
+      "iata": null,
+      "name": "Ieshima West (LHA) Airfield",
+      "city": "Ie",
+      "lat": 26.72998,
+      "lon": 127.75647,
+      "type": "small"
+    },
+    {
+      "code": "JP-2073",
+      "iata": null,
+      "name": "Hirosaki Fifteen Club Airstrip",
+      "city": "Hirosaki",
+      "lat": 40.70151,
+      "lon": 140.3239,
+      "type": "small"
+    },
+    {
+      "code": "JP-2079",
+      "iata": null,
+      "name": "Kawayo Green Ranch Airport",
+      "city": "Oirase",
+      "lat": 40.629479,
+      "lon": 141.37704,
+      "type": "small"
+    },
+    {
+      "code": "JP-2080",
+      "iata": null,
+      "name": "Tsubasa Flying Club Kawashima Auxiliary Airfield",
+      "city": "Yuki",
+      "lat": 36.285424,
+      "lon": 139.907005,
+      "type": "small"
+    },
+    {
+      "code": "JP-2082",
+      "iata": null,
+      "name": "Skyfield Nasu",
+      "city": "Nasushiobara",
+      "lat": 36.96241,
+      "lon": 139.97566,
+      "type": "small"
+    },
+    {
+      "code": "JP-2089",
+      "iata": null,
+      "name": "JGSDF Mitsukojiyama Airstrip",
+      "city": "Kanazawa",
+      "lat": 36.5229,
+      "lon": 136.67166,
+      "type": "small"
+    },
+    {
+      "code": "JP-2114",
+      "iata": null,
+      "name": "Nishigawara Airfield",
+      "city": "Itoigawa",
+      "lat": 36.99445,
+      "lon": 137.86808,
+      "type": "small"
+    },
+    {
+      "code": "JP-2137",
+      "iata": null,
+      "name": "Tsukuba Gliderport",
+      "city": "Chikusei",
+      "lat": 36.23878,
+      "lon": 140.06,
+      "type": "small"
+    },
+    {
+      "code": "JP-2148",
+      "iata": null,
+      "name": "Sekijo Auxiliary Airfield",
+      "city": "Chikusei",
+      "lat": 36.271218,
+      "lon": 139.905916,
+      "type": "small"
+    },
+    {
+      "code": "JP-2174",
+      "iata": null,
+      "name": "Nukata Auxiliary Airfield",
+      "city": "Toyokawa",
+      "lat": 34.89433,
+      "lon": 137.34113,
+      "type": "small"
+    },
+    {
+      "code": "JP-2254",
+      "iata": null,
+      "name": "Shirosato Auxiliary Airfield",
+      "city": "Shirosato",
+      "lat": 36.53145,
+      "lon": 140.35816,
+      "type": "small"
+    },
+    {
+      "code": "JP-2286",
+      "iata": null,
+      "name": "Tachibana Wind Park",
+      "city": "Suooshima",
+      "lat": 33.89122,
+      "lon": 132.27028,
+      "type": "small"
+    },
+    {
+      "code": "JP-2314",
+      "iata": null,
+      "name": "Hikone Kojinyama Hangglider Park",
+      "city": "Hikone",
+      "lat": 35.23572,
+      "lon": 136.19201,
+      "type": "small"
+    },
+    {
+      "code": "JP-2543",
+      "iata": null,
+      "name": "Tatsuda Auxiliary Airfield",
+      "city": "Aisai",
+      "lat": 35.15797,
+      "lon": 136.68484,
+      "type": "small"
+    },
+    {
+      "code": "JP-2558",
+      "iata": null,
+      "name": "Ichishicho Gliderport",
+      "city": "Tsu",
+      "lat": 34.66876,
+      "lon": 136.42173,
+      "type": "small"
+    },
+    {
+      "code": "JP-3029",
+      "iata": null,
+      "name": "Kumagaya Trike Club Airfield",
+      "city": "Kumagaya",
+      "lat": 36.12158,
+      "lon": 139.40029,
+      "type": "small"
+    },
+    {
+      "code": "JP-3047",
+      "iata": null,
+      "name": "Haneda Gliderport",
+      "city": "Joso",
+      "lat": 36.13585,
+      "lon": 139.90626,
+      "type": "small"
+    },
+    {
+      "code": "JP-3069",
+      "iata": null,
+      "name": "Yamatanigawa Auxiliary Airfield",
+      "city": "Tono",
+      "lat": 39.36165,
+      "lon": 141.45675,
+      "type": "small"
+    },
+    {
+      "code": "JP-3085",
+      "iata": null,
+      "name": "Agawa Skypark Gliderport",
+      "city": "Niyodogawa",
+      "lat": 33.57508,
+      "lon": 133.06374,
+      "type": "small"
+    },
+    {
+      "code": "JP-3095",
+      "iata": null,
+      "name": "Kawane Skypark Gliderport",
+      "city": "Shimada",
+      "lat": 34.95518,
+      "lon": 138.10416,
+      "type": "small"
+    },
+    {
+      "code": "JP-3126",
+      "iata": null,
+      "name": "Osato Gliderport",
+      "city": "Osato",
+      "lat": 38.4368,
+      "lon": 140.99466,
+      "type": "small"
+    },
+    {
+      "code": "JP-3127",
+      "iata": null,
+      "name": "Izumigatake Paragliding School",
+      "city": "Sendai",
+      "lat": 38.39275,
+      "lon": 140.72037,
+      "type": "small"
+    },
+    {
+      "code": "JP-3163",
+      "iata": null,
+      "name": "Kozaki Airfield",
+      "city": "Kozaki",
+      "lat": 35.90741,
+      "lon": 140.40668,
+      "type": "small"
+    },
+    {
+      "code": "JP-3253",
+      "iata": null,
+      "name": "Ogurayama Paraglider Launch",
+      "city": "Omachi",
+      "lat": 36.57134,
+      "lon": 137.8226,
+      "type": "small"
+    },
+    {
+      "code": "JP-3352",
+      "iata": null,
+      "name": "JGSDF Nihonbara Airfield",
+      "city": "Nagi",
+      "lat": 35.11956,
+      "lon": 134.13694,
+      "type": "small"
+    },
+    {
+      "code": "JP-3438",
+      "iata": null,
+      "name": "Kannami Hang Glider Landing Field",
+      "city": "Kannami",
+      "lat": 35.10152,
+      "lon": 139.01496,
+      "type": "small"
+    },
+    {
+      "code": "JP-3497",
+      "iata": null,
+      "name": "Kannami Glider Park",
+      "city": "Kannami",
+      "lat": 35.1031,
+      "lon": 139.01887,
+      "type": "small"
+    },
+    {
+      "code": "JP-3600",
+      "iata": null,
+      "name": "Satsuma Iōjima Airport",
+      "city": "Mishima",
+      "lat": 30.784722,
+      "lon": 130.270556,
+      "type": "small"
+    },
+    {
+      "code": "RJ04",
+      "iata": null,
+      "name": "Shikabe Airfield",
+      "city": "Shikabe",
+      "lat": 42.045033,
+      "lon": 140.793293,
+      "type": "small"
+    },
+    {
+      "code": "RJA2",
+      "iata": null,
+      "name": "Otone Airfield",
+      "city": "Kawachi",
+      "lat": 35.85937,
+      "lon": 140.241219,
+      "type": "small"
+    },
+    {
+      "code": "RJA3",
+      "iata": null,
+      "name": "Ryugasaki Airfield",
+      "city": "Ryugasaki",
+      "lat": 35.906276,
+      "lon": 140.242152,
+      "type": "small"
+    },
+    {
+      "code": "RJAK",
+      "iata": null,
+      "name": "JGSDF Kasumigaura Airfield",
+      "city": "Tsuchiura",
+      "lat": 36.034698,
+      "lon": 140.192993,
+      "type": "small"
+    },
+    {
+      "code": "RJAM",
+      "iata": "MUS",
+      "name": "JMSDF Minami Torishima Air Base",
+      "city": "Ogasawara",
+      "lat": 24.2897,
+      "lon": 153.979004,
+      "type": "small"
+    },
+    {
+      "code": "RJAN",
+      "iata": null,
+      "name": "Niijima Airport",
+      "city": "Niijima Village",
+      "lat": 34.3694,
+      "lon": 139.268997,
+      "type": "small"
+    },
+    {
+      "code": "RJAZ",
+      "iata": null,
+      "name": "Kozushima Airport",
+      "city": "Kozushima",
+      "lat": 34.189999,
+      "lon": 139.134003,
+      "type": "small"
+    },
+    {
+      "code": "RJBK",
+      "iata": null,
+      "name": "Kohnan Airport",
+      "city": "Okayama",
+      "lat": 34.590801,
+      "lon": 133.932999,
+      "type": "small"
+    },
+    {
+      "code": "RJCA",
+      "iata": null,
+      "name": "JGSDF Camp Asahikawa Airfield",
+      "city": "Asahikawa",
+      "lat": 43.794734,
+      "lon": 142.365432,
+      "type": "small"
+    },
+    {
+      "code": "RJCR",
+      "iata": "RBJ",
+      "name": "Rebun Airport",
+      "city": "Rebun",
+      "lat": 45.455002,
+      "lon": 141.039001,
+      "type": "small"
+    },
+    {
+      "code": "RJCY",
+      "iata": null,
+      "name": "JASDF Yakumo Airbase",
+      "city": "Yakumo",
+      "lat": 42.245955,
+      "lon": 140.265729,
+      "type": "small"
+    },
+    {
+      "code": "RJDK",
+      "iata": null,
+      "name": "Kamigoto Airport",
+      "city": "Shinkamigoto",
+      "lat": 33.013576,
+      "lon": 129.192363,
+      "type": "small"
+    },
+    {
+      "code": "RJDM",
+      "iata": null,
+      "name": "JGSDF Metabaru Airfield",
+      "city": "Yoshinogari",
+      "lat": 33.325445,
+      "lon": 130.413787,
+      "type": "small"
+    },
+    {
+      "code": "RJDO",
+      "iata": null,
+      "name": "Ojika Airport",
+      "city": "Ojika",
+      "lat": 33.1908,
+      "lon": 129.089996,
+      "type": "small"
+    },
+    {
+      "code": "RJDU",
+      "iata": "OMJ",
+      "name": "JMSDF Omura Air Base",
+      "city": "Nagasaki",
+      "lat": 32.928046,
+      "lon": 129.934168,
+      "type": "small"
+    },
+    {
+      "code": "RJFN",
+      "iata": null,
+      "name": "JASDF Nyūtabaru Air Base",
+      "city": "Shintomi",
+      "lat": 32.083599,
+      "lon": 131.451004,
+      "type": "small"
+    },
+    {
+      "code": "RJOE",
+      "iata": null,
+      "name": "JGSDF Akeno Airfield",
+      "city": "Ise",
+      "lat": 34.533298,
+      "lon": 136.671997,
+      "type": "small"
+    },
+    {
+      "code": "RJOZ",
+      "iata": null,
+      "name": "Ozuki Airfield",
+      "city": "Shimonoseki",
+      "lat": 34.0453,
+      "lon": 131.052002,
+      "type": "small"
+    },
+    {
+      "code": "RJSO",
+      "iata": null,
+      "name": "JMSDF Ōminato Base",
+      "city": "Mutsu",
+      "lat": 41.232808,
+      "lon": 141.132171,
+      "type": "small"
+    },
+    {
+      "code": "RJSU",
+      "iata": null,
+      "name": "JGSDF Kasuminome Airfield",
+      "city": "Sendai",
+      "lat": 38.2356,
+      "lon": 140.923004,
+      "type": "small"
+    },
+    {
+      "code": "RJT2",
+      "iata": null,
+      "name": "Miho Airfield",
+      "city": "Shizuoka",
+      "lat": 35.01394,
+      "lon": 138.53074,
+      "type": "small"
+    },
+    {
+      "code": "RJTC",
+      "iata": null,
+      "name": "Tachikawa Airfield",
+      "city": "Tachikawa",
+      "lat": 35.7121,
+      "lon": 139.403243,
+      "type": "small"
+    },
+    {
+      "code": "RODE",
+      "iata": null,
+      "name": "Iejima Auxiliary Air Base",
+      "city": "Ie",
+      "lat": 26.725953,
+      "lon": 127.765217,
+      "type": "small"
+    },
+    {
+      "code": "ROIT",
+      "iata": null,
+      "name": "Oita Prefectural (Oitakenou) Airport",
+      "city": "Bungo-ono",
+      "lat": 33.026331,
+      "lon": 131.505577,
+      "type": "small"
+    },
+    {
+      "code": "ROKR",
+      "iata": "KJP",
+      "name": "Kerama Airport",
+      "city": "Zamami",
+      "lat": 26.168337,
+      "lon": 127.293423,
+      "type": "small"
+    },
+    {
+      "code": "RORA",
+      "iata": "AGJ",
+      "name": "Aguni Airport",
+      "city": "Aguni",
+      "lat": 26.592755,
+      "lon": 127.240335,
+      "type": "small"
+    },
+    {
+      "code": "RORH",
+      "iata": "HTR",
+      "name": "Hateruma Airport",
+      "city": "Taketomi",
+      "lat": 24.059751,
+      "lon": 123.80558,
+      "type": "small"
+    }
+  ]
+}

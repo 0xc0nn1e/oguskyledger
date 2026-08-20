@@ -205,7 +205,7 @@ class PushRulesView(LoginRequiredMixin, PlaneHistoryBaseMixin, TemplateView):
             label = (request.POST.get('label') or '').strip()
             prefixes = (request.POST.get('callsign_prefixes') or '').strip().upper()
             match_type = (request.POST.get('match_type') or 'callsign').strip().lower()
-            if match_type not in {'callsign', 'icao', 'registration', 'type', 'route', 'country'}:
+            if match_type not in {'callsign', 'icao', 'registration', 'type', 'route', 'country', 'military'}:
                 match_type = 'callsign'
             if label and prefixes:
                 PushRule.objects.create(

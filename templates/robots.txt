@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /aircraft
+Disallow: /api/aircraft
+Disallow: /api/photo

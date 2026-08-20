@@ -32,6 +32,9 @@ src/config.json
 
 # Runtime data（log / err / sqlite snapshot 等）
 data/
+# 地圖用嘅版本化靜態資料唔係 runtime data，只放行日本機場清單。
+!static/data/
+!static/data/japan-airports.json
 
 # Launchd plist：含絕對路徑 + uid，每部機自己有
 *.plist

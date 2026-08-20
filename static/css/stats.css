@@ -171,3 +171,10 @@
   .records { grid-template-columns:1fr 1fr; }
   .records .stat-big .val { font-size:18px; }
 }
+
+/* 軍機榜嘅摘要一行（架數 · 通過次數）。擺喺 TOP 10 上面，
+   低數字都要出 —— 淨係得個空榜嘅話分唔清「冇軍機」定「壞咗」。 */
+.mil-sum {
+  font-size:10px; letter-spacing:1px; color:var(--x-muted);
+  margin-bottom:8px; font-variant-numeric:tabular-nums;
+}

@@ -13,6 +13,8 @@ from django.views.generic import TemplateView
 from django.views.i18n import JavaScriptCatalog
 
 urlpatterns = [
+    # 搜尋引擎唔需要逐架 render 動態 aircraft 頁；避免 crawler 連帶打多個重 DB API。
+    path('robots.txt', TemplateView.as_view(template_name='robots.txt', content_type='text/plain'), name='robots'),
     path('admin/', admin.site.urls),
     path('api/', include('api.urls')),
     path('accounts/', include('django.contrib.auth.urls')),

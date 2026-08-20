@@ -8,7 +8,7 @@ from pathlib import Path
 from db import connect
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
-                        log_push, match_rule, rules_need_registry)
+                        log_push, match_rule, push_label, rules_need_registry)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((BASE_DIR / 'src' / 'config.json').read_text())
@@ -126,7 +126,9 @@ def ingest_once():
                             fail_count_today = 0
                     if not already_notified_today and fail_count_today < HKE_PUSH_MAX_RETRY:
                         # 格式：HKE confirm: HKE625 | B-LEL | Tokyo (HND)>Hong Kong (HKG)
-                        flight_label = flight.strip()
+                        # 冇 callsign 就用 hex —— 直接 .strip() 會 AttributeError
+                        # 拖冧成個 cycle（軍機近半冇 callsign），詳見 push_label()
+                        flight_label = push_label(flight, icao)
                         parts = [f"{matched_label} confirm: {flight_label}", registration]
                         if from_airport and to_airport:
                             parts.append(f"{from_airport}>{to_airport}")

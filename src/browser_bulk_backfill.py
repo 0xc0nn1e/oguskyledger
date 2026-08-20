@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 from db import connect, column_set
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
-                        log_push, match_rule)
+                        log_push, match_rule, push_label)
 
 BASE = Path.home() / "plane-history"
 LOG = BASE / 'data' / 'browser_bulk_backfill.log'
@@ -99,6 +99,11 @@ errors = 0
 # 唔好成個 run 逐架機白等 15 秒 timeout 拖成粒鐘
 MAX_CONSECUTIVE_ERRORS = 5
 consecutive_errors = 0
+# FR24 search 一旦開始回空／擋 bot，逐架重開 Chromium page 只會白食 CPU 同 RAM。
+# 每輪短暫熔斷，下一個 launchd cycle 會重新試，唔會永久停 enrichment。
+MAX_CONSECUTIVE_FR24_ERRORS = 3
+consecutive_fr24_errors = 0
+fr24_circuit_open = False
 start = datetime.now(timezone.utc).isoformat()
 log_line({'event': 'start', 'count': len(hexes), 'at': start})
 with sync_playwright() as p:
@@ -154,25 +159,33 @@ with sync_playwright() as p:
             # goto timeout 會拋 exception，page 一定要喺 finally 閂返，
             # 否則每次 error 漏一個 renderer process，堆落去會食爆 RAM
             search_page = None
-            try:
-                search_page = browser.new_page()
-                search_page.goto(f'https://www.flightradar24.com/v1/search/web/find?query={hex.upper()}&limit=50', wait_until='domcontentloaded', timeout=15000)
-                search_page.wait_for_timeout(1200)
-                raw = search_page.locator('body').inner_text()
-                search_json = json.loads(raw)
-                for item in search_json.get('results', []):
-                    detail = item.get('detail') or {}
-                    if item.get('type') == 'aircraft' and str(detail.get('hex', '')).lower() == hex.lower():
-                        fr24_id = item.get('id')
-                        break
-            except Exception as e:
-                log_line({'event': 'fr24_search_error', 'icao': hex, 'error': str(e)})
-            finally:
-                if search_page is not None:
-                    try:
-                        search_page.close()
-                    except Exception:
-                        pass
+            if not fr24_circuit_open:
+                try:
+                    search_page = browser.new_page()
+                    search_page.goto(f'https://www.flightradar24.com/v1/search/web/find?query={hex.upper()}&limit=50', wait_until='domcontentloaded', timeout=15000)
+                    search_page.wait_for_timeout(1200)
+                    raw = search_page.locator('body').inner_text()
+                    search_json = json.loads(raw)
+                    consecutive_fr24_errors = 0
+                    for item in search_json.get('results', []):
+                        detail = item.get('detail') or {}
+                        if item.get('type') == 'aircraft' and str(detail.get('hex', '')).lower() == hex.lower():
+                            fr24_id = item.get('id')
+                            break
+                except Exception as e:
+                    consecutive_fr24_errors += 1
+                    log_line({'event': 'fr24_search_error', 'icao': hex, 'error': str(e),
+                              'consecutive': consecutive_fr24_errors})
+                    if consecutive_fr24_errors >= MAX_CONSECUTIVE_FR24_ERRORS:
+                        fr24_circuit_open = True
+                        log_line({'event': 'fr24_circuit_open',
+                                  'consecutive': consecutive_fr24_errors})
+                finally:
+                    if search_page is not None:
+                        try:
+                            search_page.close()
+                        except Exception:
+                            pass
             last_seen_older_than_30m = False
             cur.execute("SELECT MAX(seen_at) FROM sightings_raw WHERE icao = %s", (hex,))
             last_seen_row = cur.fetchone()
@@ -183,7 +196,8 @@ with sync_playwright() as p:
                 except Exception:
                     last_seen_older_than_30m = False
 
-            if reg and reg != 'n/a' and (last_seen_older_than_30m or should_fetch_fr24_meta):
+            if (not fr24_circuit_open and reg and reg != 'n/a'
+                    and (last_seen_older_than_30m or should_fetch_fr24_meta)):
                 fr24_page = None
                 try:
                     fr24_page = browser.new_page()
@@ -320,7 +334,7 @@ with sync_playwright() as p:
                             except Exception:
                                 fail_count_today = 0
                         if not already_notified_today and fail_count_today < HKE_PUSH_MAX_RETRY:
-                            msg = f"{matched_label} confirm: {callsign} | {reg} | {from_airport}>{to_airport}\nhttps://www.flightradar24.com/data/aircraft/{reg.lower()}"
+                            msg = f"{matched_label} confirm: {push_label(callsign, hex)} | {reg} | {from_airport}>{to_airport}\nhttps://www.flightradar24.com/data/aircraft/{reg.lower()}"
                             status = send_push(push_secret, msg)
                             log_push(cur, now_iso, hex, callsign, reg, matched_label,
                                      f"{from_airport}>{to_airport}", status)

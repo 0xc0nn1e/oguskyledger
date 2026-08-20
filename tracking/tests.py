@@ -196,3 +196,94 @@ class BootTimeTests(SimpleTestCase):
         self.assertIsNotNone(queries._BOOT_AT.tzinfo)
         self.assertEqual(queries._BOOT_AT.utcoffset(), timezone.utc.utcoffset(None))
         self.assertLessEqual(queries._BOOT_AT, datetime.now(timezone.utc))
+
+
+class MilitaryClassifierTests(SimpleTestCase):
+    """`tracking.services.military` —— 四個地方（/details filter、地圖 marker、
+    /stats 榜、push 規則）共用嘅**美軍**判定，錯咗會四邊一齊錯。
+
+    留意呢個判定只認美軍。非美軍嘅軍機（本 DB 就有荷蘭 480c46、澳洲 7cfa93）
+    唔會被認到，所以下面啲斷言只可以講「唔會當成美軍」，唔可以講「係民航」。"""
+
+    def test_美軍區段邊界(self):
+        from tracking.services.military import military_tag
+        # 區段係 ADF7C8–AFFFFF，兩邊邊界都要 inclusive，外面一格都唔可以中
+        self.assertEqual(military_tag('adf7c8'), 'US')
+        self.assertEqual(military_tag('afffff'), 'US')
+        self.assertIsNone(military_tag('adf7c7'))
+        self.assertIsNone(military_tag('b00000'))
+
+    def test_大細楷同前後空格都認得(self):
+        from tracking.services.military import military_tag
+        self.assertEqual(military_tag('AE5C94'), 'US')
+        self.assertEqual(military_tag(' ae5c94 '), 'US')
+
+    def test_壞輸入唔可以拋錯(self):
+        # 呢個 function 行喺 ingest push 熱路徑同每個 map marker 上面，
+        # 一拋錯就會拖冧成條 pipeline。
+        from tracking.services.military import is_military, military_tag
+        for bad in (None, '', '   ', 'zzz', 'ae5c94zz', 123456, object()):
+            self.assertIsNone(military_tag(bad), msg=f'{bad!r} 應該回 None')
+            self.assertFalse(is_military(bad))
+
+    def test_美軍區段以外唔會被當成美軍(self):
+        # 特登唔叫「民航唔會誤中」：呢啲樣本入面日本段（840000-87ffff）
+        # 本身就有自衛隊機，斷言佢哋「係民航」會講錯嘢。
+        # 呢個判定只保證一件事——唔喺美軍區段就唔會被標做美軍。
+        from tracking.services.military import is_military
+        non_us = (
+            '780cb0',   # 香港民航
+            '86dd90',   # 日本民航
+            '4ca123',   # 愛爾蘭民航
+            '840000', '87ffff',   # 日本段兩端（自衛隊同民航混住）
+            '480c46',   # 荷蘭空軍——係軍機，但唔係美軍
+            '7cfa93',   # 澳洲空軍——同上
+        )
+        for hexid in non_us:
+            self.assertFalse(is_military(hexid), msg=f'{hexid} 唔應該被標做美軍')
+
+    def test_SQL_條件由同一個區段表生成(self):
+        # SQL 側同 Python 側一定要同一真源，否則 /details filter 會同地圖對唔上
+        from tracking.services.military import MILITARY_HEX_RANGES, sql_military_condition
+        cond = sql_military_condition('icao')
+        for lo, hi in MILITARY_HEX_RANGES.values():
+            self.assertIn(str(lo), cond)
+            self.assertIn(str(hi), cond)
+        self.assertIn('CONV(icao,16,10)', cond)
+
+
+class PushLabelTests(SimpleTestCase):
+    """`src/push_rules.push_label()` —— push message 嘅識別字。
+
+    呢個 helper 專門守一個會拖冧 ingest 嘅 bug：軍機成日唔廣播 callsign
+    （實測美軍 3,560 條記錄有 1,767 條 flight 係 NULL），而 ingest.py 明確會
+    將空 callsign 設成 None。舊 code 直接 `flight.strip()` → AttributeError，
+    一開 military push 規則就會每個 cycle 都炸。
+    """
+
+    @staticmethod
+    def _push_label():
+        import sys
+        from pathlib import Path
+        src = str(Path(__file__).resolve().parent.parent / 'src')
+        if src not in sys.path:
+            sys.path.insert(0, src)
+        from push_rules import push_label
+        return push_label
+
+    def test_有_callsign_就用_callsign(self):
+        push_label = self._push_label()
+        self.assertEqual(push_label('TREK997', 'ae5c94'), 'TREK997')
+        self.assertEqual(push_label('  HKE625 ', '780cb0'), 'HKE625')
+
+    def test_冇_callsign_回_hex_大楷(self):
+        # None 係真實情況（ingest.py 明確設 None），唔係假想 edge case
+        push_label = self._push_label()
+        for empty in (None, '', '   '):
+            self.assertEqual(push_label(empty, 'ae5c94'), 'AE5C94',
+                             msg=f'callsign={empty!r} 應該 fallback 去 hex')
+
+    def test_兩樣都冇都唔可以拋錯(self):
+        push_label = self._push_label()
+        self.assertEqual(push_label(None, None), '')
+        self.assertEqual(push_label('', ''), '')

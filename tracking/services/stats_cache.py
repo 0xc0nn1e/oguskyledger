@@ -18,10 +18,11 @@ from django.core.serializers.json import DjangoJSONEncoder
 from tracking.services import queries
 
 
+# v3：stats section 加咗 `mil_top` / `mil_summary`（美軍機榜）。
 # v2：stats section 加咗 `coverage`（接收範圍極座標圖）。舊 snapshot 冇呢個 key，
 # 唔 bump 嘅話 web 會讀住舊檔然後前端攞唔到 coverage —— load_stats_cache() 會
 # 憑 version 判定唔相容，逼 /api/stats 回 503 直到 refresh_stats_cache 重新生成。
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 CACHE_PATH = Path(settings.BASE_DIR) / 'data' / 'stats-cache.json'
 
 _MEMORY_CACHE = {'mtime_ns': None, 'snapshot': None}

@@ -182,7 +182,7 @@ def today(request):
     day = request.GET.get('day') or _dt.now(queries.JST).strftime('%Y-%m-%d')
     sort = request.GET.get('sort', 'last_seen')
     filters = {k: request.GET.get(k, '') for k in
-               ('country', 'operator', 'type', 'from', 'to', 'cat')}
+               ('country', 'operator', 'type', 'from', 'to', 'cat', 'mil')}
     rows_all = queries.query_rows(
         day, sort,
         country_filter=filters['country'],
@@ -191,6 +191,7 @@ def today(request):
         from_filter=filters['from'],
         to_filter=filters['to'],
         category_filter=filters['cat'],
+        mil_filter=filters['mil'],
     )
     total = len(rows_all)
     page_size = _page_size()

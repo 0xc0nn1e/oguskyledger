@@ -132,6 +132,9 @@
       <option value="type">type</option>
       <option value="route">route</option>
       <option value="country">country</option>
+      {# military：值填軍方代號或者 ANY，唔係前綴。而家只支援 US（美軍）—— #}
+      {# 其他國家軍方同民航共用 hex 段，分唔到，見 tracking/services/military.py #}
+      <option value="military">military</option>
     </select>
     <input class="pfx" type="text" name="callsign_prefixes" placeholder="HKE,UO" maxlength="128" required>
     <button type="submit">+ {{ T.push_add_btn|default:"Add" }}</button>

@@ -11,6 +11,92 @@ L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
   attribution: '© OpenStreetMap © CARTO'
 }).addTo(map);
 
+// ===== 日本機場 =====
+// 機場係靜態參考點，特登排喺即時飛機下面；按縮放逐級顯示，避免全日本視野
+// 一次過塞入 279 個 icon。資料載入唔到亦唔應該影響 live aircraft polling。
+const AIRPORT_MIN_ZOOM = { large: 5, medium: 6, small: 9 };
+const AIRPORT_SIZE = { large: 22, medium: 18, small: 14 };
+const airportLayers = {
+  large: L.layerGroup(),
+  medium: L.layerGroup(),
+  small: L.layerGroup(),
+};
+const AIRPORT_SVG = '<svg viewBox="0 0 18 18" width="100%" height="100%" aria-hidden="true">'
+  // 天線桿 + VHF antenna，獨立伸出控制室頂，細尺寸都睇到唔係普通建築。
+  + '<path d="M9 4V1.1M7.7 2.5 9 1.1l1.3 1.4" fill="none" stroke="currentColor" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round"/>'
+  // 闊玻璃控制室、收窄塔身、闊底座；深色窗框令個輪廓唔會變成一嚿實心色。
+  + '<g fill="currentColor" stroke="#071013" stroke-width="0.55" stroke-linejoin="round">'
+  + '<path d="M3.7 4h10.6l1 1.5H2.7z"/>'
+  + '<path d="M4.1 5.5h9.8l-1.2 3.4H5.3z"/>'
+  + '<path d="M7 8.9h4l1.2 5.8H5.8z"/>'
+  + '<path d="M4.8 14.7h8.4v1.6H4.8z"/>'
+  + '</g>'
+  + '<path d="M5.4 6.2h7.2l-.45 1.35h-6.3z" fill="#071013"/>'
+  + '<path d="M7.8 6.1v1.65m2.4-1.65v1.65" stroke="currentColor" stroke-width="0.5"/>'
+  + '</svg>';
+
+function airportIcon(type) {
+  const size = AIRPORT_SIZE[type];
+  return L.divIcon({
+    className: `airport-icon airport-${type}`,
+    html: AIRPORT_SVG,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+  });
+}
+
+function airportTooltip(a) {
+  const codes = [a.iata, a.code].filter((v, i, all) => v && all.indexOf(v) === i);
+  const meta = codes.concat(a.city || []).map(v => esc(String(v))).join(' · ');
+  return `<b>${esc(a.name)}</b>${meta ? `<br><span class="k">${meta}</span>` : ''}`;
+}
+
+function syncAirportLayers() {
+  const zoom = map.getZoom();
+  Object.keys(airportLayers).forEach((type) => {
+    const layer = airportLayers[type];
+    const shouldShow = zoom >= AIRPORT_MIN_ZOOM[type];
+    if (shouldShow && !map.hasLayer(layer)) layer.addTo(map);
+    if (!shouldShow && map.hasLayer(layer)) map.removeLayer(layer);
+  });
+}
+
+async function loadJapanAirports() {
+  if (!window.JAPAN_AIRPORTS_URL) return;
+  try {
+    const response = await fetch(window.JAPAN_AIRPORTS_URL, { cache: 'force-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data.airports)) throw new Error('airports 格式錯誤');
+
+    data.airports.forEach((a) => {
+      if (!airportLayers[a.type] || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
+      const size = AIRPORT_SIZE[a.type];
+      L.marker([a.lat, a.lon], {
+        icon: airportIcon(a.type),
+        interactive: true,
+        keyboard: true,
+        riseOnHover: true,
+        zIndexOffset: -1000,
+        alt: `${a.name} ${a.iata || a.code || ''}`.trim(),
+      }).bindTooltip(airportTooltip(a), {
+        direction: 'top',
+        offset: [0, -(size / 2)],
+        className: 'airport-tip',
+      }).addTo(airportLayers[a.type]);
+    });
+    map.attributionControl.addAttribution(
+      '<a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a>'
+    );
+    syncAirportLayers();
+  } catch (error) {
+    console.warn('日本機場資料載入失敗', error);
+  }
+}
+
+map.on('zoomend', syncAirportLayers);
+loadJapanAirports();
+
 // ===== 高度色階 / icon / label helpers =====
 function altColor(ft) {
   if (ft == null) return '#9aa6a3';   // 落地 / 無高度 = 灰
@@ -33,6 +119,16 @@ function acScale(p) {
   return 1;
 }
 function isEmerg(p) { return !!p.emergency || ['7500','7600','7700'].indexOf(p.squawk) >= 0; }
+// **美軍**機判定：ICAO hex 區段。只認美軍，唔係所有軍機 —— 其他國家軍方同民航
+// 共用國家 hex 段，分唔到（詳見 tracking/services/military.py）。所以個 badge
+// 寫「US MIL」而唔係「MIL」：寫泛稱就等於話荷蘭／澳洲軍機係民航。
+// **必須同 military.py 個 MILITARY_HEX_RANGES 對齊** —— JS 冇得 import Python，
+// 呢度係第二份 copy，改一邊記得改埋另一邊。
+const MIL_HEX_RANGES = [[0xADF7C8, 0xAFFFFF]];   // US
+function isMil(p) {
+  const n = parseInt(p.hex, 16);
+  return Number.isFinite(n) && MIL_HEX_RANGES.some(([lo, hi]) => n >= lo && n <= hi);
+}
 function emergTag(p) {
   if (p.squawk === '7500') return 'HIJACK';
   if (p.squawk === '7600') return 'NORDO';
@@ -44,8 +140,11 @@ function altOf(p) { return (p.alt != null) ? Math.round(p.alt).toLocaleString() 
 
 function makeIcon(p) {
   const rot = (p.track != null) ? p.track : 0;
-  const tag = isEmerg(p) ? `<span class="tag">${esc(emergTag(p))}</span>` : '';
-  const html = `<div class="ac-wrap${isEmerg(p) ? ' emerg' : ''}">`
+  // 緊急優先過美軍標記：一架機同時緊急 + 美軍嘅話，紅色警示更加緊要。
+  // 機身顏色照舊跟高度色階（唔覆蓋），美軍機淨係多個 US MIL badge —— 唔想犧牲高度資訊。
+  const tag = isEmerg(p) ? `<span class="tag">${esc(emergTag(p))}</span>`
+    : (isMil(p) ? '<span class="tag mil">US MIL</span>' : '');
+  const html = `<div class="ac-wrap${isEmerg(p) ? ' emerg' : ''}${isMil(p) ? ' mil' : ''}">`
     + `<div class="ac" style="color:${altColor(p.alt)};transform:rotate(${rot}deg) scale(${acScale(p)})">${isHeli(p) ? HELI_SVG : PLANE_SVG}</div>`
     + `<div class="ac-lbl"><span class="fl">${esc(nameOf(p))}</span><span class="al">${esc(altOf(p))}${trendArrow(p.rate)}</span>${tag}</div></div>`;
   return L.divIcon({ className:'ac-icon', html, iconSize:[26,26], iconAnchor:[13,13] });
