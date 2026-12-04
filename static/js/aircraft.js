@@ -232,9 +232,14 @@ function drawTrackMap(pts) {
   if (!_map) {
     wrap.innerHTML = '<div id="track-map"></div>';
     _map = L.map('track-map', { zoomControl: true, attributionControl: true, worldCopyJump: true });
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      maxZoom: 18, subdomains: 'abcd',
-      attribution: '© OpenStreetMap © CARTO'
+    // CARTO basemap 而家要 API key（冇 key 只回「API KEY REQUIRED」placeholder），
+    // 改用免 key 嘅 Esri World Dark Gray：底圖 + 地名 label 兩層。Native 去到 z16，再大就放大顯示。
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18, maxNativeZoom: 16,
+      attribution: 'Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors'
+    }).addTo(_map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18, maxNativeZoom: 16
     }).addTo(_map);
     _trackLayer = L.layerGroup().addTo(_map);
   }

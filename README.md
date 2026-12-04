@@ -194,7 +194,7 @@ JSON API：
 - `/api/live` 用 module-level dict cache（process-local，restart 即清，無需 Redis）
 - `/api/stats` + `/api/discover` 用 file-backed 快照（`data/stats-cache.json`），gunicorn 讀之前用 mtime 判斷要唔要 reload，寫入用 `os.replace()` 原子取代，唔會讀到寫一半嘅 JSON
 - REG bulk backfill 依賴 Python `playwright` + `chromium`（venv 入面裝晒）
-- 前端 Three.js + Leaflet self-host 喺 `static/vendor/`（`base.html` importmap 把 `three` 指過去、Leaflet 用 `{% static %}`），auth 頁零第三方可執行 JS，連 vendored LICENSE（THREE MIT / Leaflet BSD-2）。Radar 背景而家係 `base.html` default `radar_bg`，login / 後台頁都有。地圖 tiles（cartocdn）+ planespotters 相維持外部（圖片、非可執行）
+- 前端 Three.js + Leaflet self-host 喺 `static/vendor/`（`base.html` importmap 把 `three` 指過去、Leaflet 用 `{% static %}`），auth 頁零第三方可執行 JS，連 vendored LICENSE（THREE MIT / Leaflet BSD-2）。Radar 背景而家係 `base.html` default `radar_bg`，login / 後台頁都有。地圖 tiles（Esri World Dark Gray）+ planespotters 相維持外部（圖片、非可執行）
 - `push.connie.hk` 使用 HMAC header 驗證，Python notifier 用 `openssl + curl` 兼容現有 shell 簽名流程
 - Feed watchdog 兩次 alert 之間 dedup 6 小時，避免重複轟炸；recovery（feed 返來）會 send 一次 `✓ recovered` confirm
 - `/coverage` 同 `/api/coverage` 已 cut（意義不明），舊 URL 301 redirect 入 `/`

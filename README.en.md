@@ -194,7 +194,7 @@ JSON API:
 - `/api/live` uses a module-level dict cache (process-local, cleared on restart, no Redis needed)
 - `/api/stats` + `/api/discover` use a file-backed snapshot (`data/stats-cache.json`): gunicorn checks the mtime before reloading it, and writes go through `os.replace()`, so a half-written JSON is never read
 - REG bulk backfill depends on Python `playwright` + `chromium` (installed inside the venv)
-- The frontend Three.js + Leaflet are self-hosted in `static/vendor/` (`base.html` import map points `three` at the vendor copy; Leaflet via `{% static %}`), so auth pages load zero third-party executable JS, and the vendored LICENSE files travel with them (THREE MIT / Leaflet BSD-2). The radar background is now the `base.html` default `radar_bg`, so login / back-office pages have it too. Map tiles (cartocdn) + the planespotters photo stay external (images, non-executable)
+- The frontend Three.js + Leaflet are self-hosted in `static/vendor/` (`base.html` import map points `three` at the vendor copy; Leaflet via `{% static %}`), so auth pages load zero third-party executable JS, and the vendored LICENSE files travel with them (THREE MIT / Leaflet BSD-2). The radar background is now the `base.html` default `radar_bg`, so login / back-office pages have it too. Map tiles (Esri World Dark Gray) + the planespotters photo stay external (images, non-executable)
 - `push.connie.hk` uses HMAC-header auth; the Python notifier uses `openssl + curl` to stay compatible with the existing shell signing flow
 - The feed watchdog dedups 6 hours between alerts to avoid spamming; on recovery (feed back) it sends one `✓ recovered` confirm
 - `/coverage` and `/api/coverage` were cut (unclear value); the old URLs 301-redirect to `/`

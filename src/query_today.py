@@ -1,8 +1,8 @@
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 
 from db import connect, dict_cursor
+from jst_dates import JST, jst_day_utc_bounds
 
-JST = timezone(timedelta(hours=9))
 
 def fmt_ts(ts):
     if not ts:
@@ -30,11 +30,11 @@ cur.execute(
       COUNT(*) AS samples
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
-    WHERE SUBSTR(s.seen_at, 1, 10) = %s
+    WHERE s.seen_at >= %s AND s.seen_at < %s
     GROUP BY s.icao
     ORDER BY last_seen DESC
     ''',
-    (today,)
+    jst_day_utc_bounds(today)
 )
 rows = cur.fetchall()
 conn.close()

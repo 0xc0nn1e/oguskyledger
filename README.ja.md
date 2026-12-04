@@ -195,7 +195,7 @@ JSON API：
 - `/api/live` は module-level dict cache（process-local、restart で即クリア、Redis 不要）
 - `/api/stats` + `/api/discover` は file-backed snapshot（`data/stats-cache.json`）。gunicorn は読む前に mtime で reload 要否を判定、書き込みは `os.replace()` でアトミック置換なので書きかけ JSON を読むことはない
 - REG bulk backfill は Python `playwright` + `chromium` に依存（venv に install 済み）
-- フロントエンドの Three.js + Leaflet は `static/vendor/` に self-host（`base.html` importmap で `three` を vendor に向け、Leaflet は `{% static %}`）、auth ページはサードパーティ実行可能 JS ゼロ、vendored LICENSE も同梱（THREE MIT / Leaflet BSD-2）。Radar 背景は `base.html` default `radar_bg` に統一、login / 管理ページにも表示。地図 tiles（cartocdn）+ planespotters 写真は外部のまま（画像、非実行）
+- フロントエンドの Three.js + Leaflet は `static/vendor/` に self-host（`base.html` importmap で `three` を vendor に向け、Leaflet は `{% static %}`）、auth ページはサードパーティ実行可能 JS ゼロ、vendored LICENSE も同梱（THREE MIT / Leaflet BSD-2）。Radar 背景は `base.html` default `radar_bg` に統一、login / 管理ページにも表示。地図 tiles（Esri World Dark Gray）+ planespotters 写真は外部のまま（画像、非実行）
 - `push.connie.hk` は HMAC header 認証、Python notifier は `openssl + curl` で既存 shell 署名フローと互換
 - Feed watchdog は alert 間で 6 時間 dedup、重複連投を回避；recovery（feed 復帰）時に `✓ recovered` confirm を 1 回送信
 - `/coverage` と `/api/coverage` は cut（意味不明）、旧 URL は `/` に 301 redirect

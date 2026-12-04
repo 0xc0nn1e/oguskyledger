@@ -6,9 +6,14 @@
 // 初始視野用闊 Japan 中心（唔透露接收機位置），有 live 機就即刻 fitBounds
 const map = L.map('map', { zoomControl:true, attributionControl:true, worldCopyJump:true })
   .setView([37.5, 138.0], 5);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-  maxZoom: 18, subdomains:'abcd',
-  attribution: '© OpenStreetMap © CARTO'
+// CARTO basemap 而家要 API key（冇 key 只回「API KEY REQUIRED」placeholder），
+// 改用免 key 嘅 Esri World Dark Gray：底圖 + 地名 label 兩層。Native 去到 z16，再大就放大顯示。
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 18, maxNativeZoom: 16,
+  attribution: 'Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors'
+}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 18, maxNativeZoom: 16
 }).addTo(map);
 
 // ===== 日本機場 =====
@@ -805,6 +810,69 @@ async function doRefreshRain() {
 
 // --- 雲：Himawari-9 紅外（B13/TBB）---
 // 一定要用紅外：可見光同真彩色喺日本夜晚係全黑，IR 日夜都有雲。
+// 日本域範圍外嘅 tile 唔係 404，而係成格純白（no-data）。經過 CSS brightness + screen
+// blend 之後會變成一大片灰冚住底圖，zoom out 到 z6 以下就好明顯。
+// 實測像素：真雲最光約 230，230–239 幾乎冇像素，no-data 全部 ≥250，所以 240 做門檻，
+// 喺 canvas 將 ≥240 嘅像素變透明。JMA tile 有 CORS（ACAO: *），getImageData 唔會 taint。
+//
+// Leaflet 嘅 abort 邏輯係為 <img> 而寫：zoom 嗰陣 _abortLoading 用 el.complete 判斷
+// 「載完未」，再用 el.src = 空圖去停下載。canvas 兩樣都冇 ——
+//   1) 冇 complete → 已經載好嘅舊 level tile 都當未載完剷走，zoom 期間雲層閃空白；
+//   2) 設 canvas.src 停唔到入面個 img，佢遲啲 done() 會將同 key 嘅新 tile 誤標做載好。
+// 所以 canvas 要自己帶 complete，abort / remove 嗰陣連 img 一齊截停。
+const CLOUD_NODATA_MIN = 240;
+function cancelCloudImg(el) {
+  const img = el._cloudImg;
+  if (!img) return;
+  el._cloudImg = null;
+  img.onload = img.onerror = null;   // 先拆 handler，之後就算 load 完都唔會 call done
+  img.src = '';                      // 停下載
+}
+const CloudTileLayer = L.TileLayer.extend({
+  createTile(coords, done) {
+    const canvas = document.createElement('canvas');
+    canvas.complete = false;
+    const img = new Image();
+    canvas._cloudImg = img;
+    const finish = (err) => {
+      canvas.complete = true;
+      canvas._cloudImg = null;
+      done(err, canvas);
+    };
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        canvas.width = img.width; canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const px = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = px.data;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i] >= CLOUD_NODATA_MIN && d[i + 1] >= CLOUD_NODATA_MIN && d[i + 2] >= CLOUD_NODATA_MIN) d[i + 3] = 0;
+        }
+        ctx.putImageData(px, 0, 0);
+        finish(null);
+      } catch (e) { finish(e); }
+    };
+    img.onerror = (e) => finish(e);
+    img.src = this.getTileUrl(coords);
+    return canvas;
+  },
+  // 同 Leaflet 一樣淨係 abort 唔係目前 zoom、又未載完嘅 tile；其餘交返原本邏輯
+  _abortLoading() {
+    for (const key in this._tiles) {
+      const tile = this._tiles[key];
+      if (tile.coords.z !== this._tileZoom && !tile.el.complete) cancelCloudImg(tile.el);
+    }
+    L.TileLayer.prototype._abortLoading.call(this);
+  },
+  // pan 走 / setUrl redraw 會經呢度拆 tile，載緊嘅 img 一樣要截停
+  _removeTile(key) {
+    const tile = this._tiles[key];
+    if (tile) cancelCloudImg(tile.el);
+    return L.TileLayer.prototype._removeTile.call(this, key);
+  },
+});
 let cloudLayer = null;
 async function refreshCloud() {
   try {
@@ -812,10 +880,12 @@ async function refreshCloud() {
     const url = `${JMA_BASE}/himawari/data/satimg/${t.basetime}/jp/${t.validtime}`
       + '/B13/TBB/{z}/{x}/{y}.jpg';
     if (cloudLayer) { cloudLayer.setUrl(url); return; }
-    cloudLayer = L.tileLayer(url, {
+    cloudLayer = new CloudTileLayer(url, {
       // 實測 z3-z6 有資料，z2 同 z7 都係 404 —— 兩邊都要夾，
       // 淨係設 max 嘅話 zoom 出去 z2 一樣會成版 404 兼冇雲
-      minNativeZoom: 3, maxNativeZoom: 6, maxZoom: 18, opacity: 0.55, bounds: JP_SAT_BOUNDS,
+      // minZoom 6：日本域係一塊有斜邊 + 梯級嘅區域，z5 或以下成個範圍框晒出嚟，
+      // 雲喺海上被硬切，睇落似爛咗，所以 zoom out 到 z5 就收埋（掣保持開，zoom 返入去自動再出）。
+      minNativeZoom: 3, maxNativeZoom: 6, minZoom: 6, maxZoom: 18, opacity: 0.55, bounds: JP_SAT_BOUNDS,
       // IR 係灰階，黑底會冚實張地圖 → CSS 用 mix-blend-mode:screen 剩返亮嘅雲
       className: 'wx-ir-tiles',
       // 同上；呢層仲落咗 CSS filter（brightness/contrast）同 screen blend，

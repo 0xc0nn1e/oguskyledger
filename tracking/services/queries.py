@@ -11,17 +11,15 @@ import re
 import subprocess
 import time
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from django.conf import settings
 from django.db import connection
 
+from src.jst_dates import JST, jst_day_utc_bounds
 from tracking.services.military import sql_military_condition
 
 from .incidents import detect_heli_cluster
-
-
-JST = timezone(timedelta(hours=9))
 
 
 # /details page sort 用嘅 ORDER BY whitelist，唔可以畀 user 直接傳 SQL。
@@ -70,16 +68,6 @@ def fmt_ts(ts):
     dt = datetime.fromisoformat(ts)
     return dt.astimezone(JST).strftime('%Y-%m-%d %H:%M:%S JST')
 
-
-def jst_day_utc_bounds(day_str):
-    """JST day [00:00, 24:00) 對應 UTC (day-1) 15:00 → day 15:00。
-
-    seen_at 存 ISO UTC string，可以直接做 lexicographic 範圍比較。
-    """
-    d = date.fromisoformat(day_str)
-    start = (datetime.combine(d, datetime.min.time()) - timedelta(hours=9)).strftime('%Y-%m-%dT%H:%M:%S+00:00')
-    end = (datetime.combine(d, datetime.min.time()) + timedelta(hours=15)).strftime('%Y-%m-%dT%H:%M:%S+00:00')
-    return start, end
 
 # Module-level：process boot 時間，畀 /about / /health 用。
 _BOOT_AT = datetime.now(timezone.utc)
