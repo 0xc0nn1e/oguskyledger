@@ -11,7 +11,7 @@ https://flight.connie.hk/
 - フロントエンド
  HTML · CSS · vanilla JS · Three.js · Leaflet（すべて self-host vendor、サードパーティの実行可能 JS ゼロ）
 - バックエンド
-Python 3.13 · Django 5 · DRF · gunicorn
+Python 3.14 · Django 5 · DRF · gunicorn
 - データベース
 MySQL · PyMySQL
 - 受信機
@@ -88,8 +88,8 @@ cp src/config.example.json src/config.json
 
 ```bash
 # 1. venv + Django
-brew install python@3.13
-python3.13 -m venv .venv
+brew install python@3.14
+python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/playwright install chromium
 
