@@ -18,24 +18,33 @@ REG_DATA = {
     '8681b6': ('JA73NQ', '日本'),
 }
 
-conn = connect()
-cur = conn.cursor()
-now = datetime.now(timezone.utc).isoformat()
-updated = 0
-for icao, (reg, country) in REG_DATA.items():
-    cur.execute(
-        '''
-        INSERT INTO aircraft_registry_cache (icao, registration, country, lookup_source, last_lookup_at)
-        VALUES (%s, %s, %s, 'tar1090-browser', %s)
-        ON DUPLICATE KEY UPDATE
-          registration = VALUES(registration),
-          country = VALUES(country),
-          lookup_source = VALUES(lookup_source),
-          last_lookup_at = VALUES(last_lookup_at)
-        ''',
-        (icao.lower(), reg, country, now)
-    )
-    updated += 1
-conn.commit()
-conn.close()
-print(json.dumps({'updated': updated, 'source': 'tar1090-browser', 'at': now}, ensure_ascii=False))
+
+def fill_missing(conn):
+    updated = 0
+    with conn.cursor() as cur:
+        for icao, (reg, country) in REG_DATA.items():
+            # 舊固定名單每分鐘寫一次假查詢時間。只清返呢個來源嘅時間，
+            # 真正補資料留下嘅來源同時間要保留。
+            cur.execute(
+                '''
+                INSERT INTO aircraft_registry_cache
+                    (icao, registration, country, lookup_source, last_lookup_at)
+                VALUES (%s, %s, %s, '固定登記名單', '')
+                ON DUPLICATE KEY UPDATE
+                  registration = IF(NULLIF(TRIM(registration), '') IS NULL, VALUES(registration), registration),
+                  country = IF(NULLIF(TRIM(country), '') IS NULL, VALUES(country), country),
+                  last_lookup_at = IF(lookup_source = 'tar1090-browser', '', last_lookup_at),
+                  lookup_source = IF(lookup_source = 'tar1090-browser', VALUES(lookup_source), lookup_source)
+                ''',
+                (icao, reg, country),
+            )
+            updated += int(cur.rowcount > 0)
+    conn.commit()
+    return updated
+
+
+if __name__ == '__main__':
+    with connect() as conn:
+        updated = fill_missing(conn)
+    print(json.dumps({'updated': updated, 'source': '固定登記名單',
+                      'at': datetime.now(timezone.utc).isoformat()}, ensure_ascii=False))

@@ -1,16 +1,20 @@
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from db import connect, column_set
+from fr24_cooldown import Fr24Cooldown
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
                         log_push, match_rule, push_label)
 
 BASE = Path.home() / "plane-history"
 LOG = BASE / 'data' / 'browser_bulk_backfill.log'
+fr24_cooldown = Fr24Cooldown(BASE / 'data' / '.fr24-cooldown')
 
 # 接收機 base URL 由 config.json -> source.aircraft_json_url 推導，
 # 唔好硬編真 LAN IP（repo 只放 sample，真值放喺 untracked config.json）
@@ -20,12 +24,32 @@ URL = f'{_parts.scheme}://{_parts.netloc}/?icao={{}}'
 
 JST = timezone(timedelta(hours=9))
 
+# launchd 會將 stdout 收落 django-backfill.log。逐架機明細已經寫入 LOG，
+# 所以 stdout 只出每輪頭尾；喺 terminal 手動跑就照舊全部顯示。
+STDOUT_EVENTS = {'start', 'done', 'abort_consecutive_errors'}
+
 
 def log_line(payload):
     line = json.dumps(payload, ensure_ascii=False)
-    print(line, flush=True)
+    if payload.get('event') in STDOUT_EVENTS or sys.stdout.isatty():
+        print(line, flush=True)
     with LOG.open('a', encoding='utf-8') as f:
         f.write(line + '\n')
+
+
+def open_fr24(page, url):
+    response = page.goto(url, wait_until='domcontentloaded', timeout=15000)
+    if response is not None and response.status >= 400:
+        raise HTTPError(url, response.status, response.status_text, None, None)
+
+
+def log_fr24_failure(event, hex_code, error):
+    status = getattr(error, 'code', None)
+    opened = fr24_cooldown.failure(event, status)
+    log_line({'event': event, 'icao': hex_code, 'status': status, 'error': str(error)})
+    if opened:
+        log_line({'event': 'fr24_circuit_open', 'reason': event, 'status': status,
+                  'cooldown_seconds': fr24_cooldown.seconds})
 
 
 def jst_today_utc_range():
@@ -75,7 +99,10 @@ conn.commit()
 start_utc, end_utc = jst_today_utc_range()
 cur.execute(
     """
-    SELECT s.icao
+    SELECT s.icao,
+           COALESCE(MAX(c.registration), '') = ''
+             OR COALESCE(MAX(c.country), '') = ''
+             OR COALESCE(MAX(c.aircraft_type), '') = '' AS needs_receiver
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
     WHERE s.seen_at >= %s AND s.seen_at < %s
@@ -91,25 +118,32 @@ cur.execute(
     """,
     (start_utc, end_utc)
 )
-hexes = [r[0].lower() for r in cur.fetchall()]
+rows = cur.fetchall()
+hexes = [r[0].lower() for r in rows]
+# 登記、國家、機型靠接收機頁面補；其餘欄位淨係 FR24 補得到。
+needs_receiver = {r[0].lower() for r in rows if r[1]}
 updated = 0
 checked = 0
 errors = 0
+skipped_fr24_only = 0
 # 連續 error（多數係接收機頁面 goto timeout）去到上限就提早收工，
 # 唔好成個 run 逐架機白等 15 秒 timeout 拖成粒鐘
 MAX_CONSECUTIVE_ERRORS = 5
 consecutive_errors = 0
-# FR24 search 一旦開始回空／擋 bot，逐架重開 Chromium page 只會白食 CPU 同 RAM。
-# 每輪短暫熔斷，下一個 launchd cycle 會重新試，唔會永久停 enrichment。
-MAX_CONSECUTIVE_FR24_ERRORS = 3
-consecutive_fr24_errors = 0
-fr24_circuit_open = False
 start = datetime.now(timezone.utc).isoformat()
 log_line({'event': 'start', 'count': len(hexes), 'at': start})
+remaining = fr24_cooldown.remaining_seconds()
+if remaining:
+    log_line({'event': 'fr24_cooldown_active', 'remaining_seconds': remaining})
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     page = browser.new_page()
-    for hex in hexes:
+    for idx, hex in enumerate(hexes, 1):
+        # FR24 冷卻緊嘅時候，淨係缺 FR24 欄位嘅機開咗接收機頁面都補唔到嘢，
+        # 留返冷卻完先做，唔好每輪重開成批頁面同重寫同一批資料。
+        if hex not in needs_receiver and fr24_cooldown.remaining_seconds():
+            skipped_fr24_only += 1
+            continue
         checked += 1
         try:
             page.goto(URL.format(hex), wait_until='domcontentloaded', timeout=15000)
@@ -155,53 +189,35 @@ with sync_playwright() as p:
                         aircraft_type = value
                         break
             operator = None
-            should_fetch_fr24_meta = (not fr24_id) or (not from_airport) or (not to_airport)
             # goto timeout 會拋 exception，page 一定要喺 finally 閂返，
             # 否則每次 error 漏一個 renderer process，堆落去會食爆 RAM
             search_page = None
-            if not fr24_circuit_open:
+            if not fr24_cooldown.remaining_seconds():
                 try:
                     search_page = browser.new_page()
-                    search_page.goto(f'https://www.flightradar24.com/v1/search/web/find?query={hex.upper()}&limit=50', wait_until='domcontentloaded', timeout=15000)
+                    open_fr24(search_page, f'https://www.flightradar24.com/v1/search/web/find?query={hex.upper()}&limit=50')
                     search_page.wait_for_timeout(1200)
                     raw = search_page.locator('body').inner_text()
                     search_json = json.loads(raw)
-                    consecutive_fr24_errors = 0
                     for item in search_json.get('results', []):
                         detail = item.get('detail') or {}
                         if item.get('type') == 'aircraft' and str(detail.get('hex', '')).lower() == hex.lower():
                             fr24_id = item.get('id')
                             break
+                    fr24_cooldown.success('fr24_search_error')
                 except Exception as e:
-                    consecutive_fr24_errors += 1
-                    log_line({'event': 'fr24_search_error', 'icao': hex, 'error': str(e),
-                              'consecutive': consecutive_fr24_errors})
-                    if consecutive_fr24_errors >= MAX_CONSECUTIVE_FR24_ERRORS:
-                        fr24_circuit_open = True
-                        log_line({'event': 'fr24_circuit_open',
-                                  'consecutive': consecutive_fr24_errors})
+                    log_fr24_failure('fr24_search_error', hex, e)
                 finally:
                     if search_page is not None:
                         try:
                             search_page.close()
                         except Exception:
                             pass
-            last_seen_older_than_30m = False
-            cur.execute("SELECT MAX(seen_at) FROM sightings_raw WHERE icao = %s", (hex,))
-            last_seen_row = cur.fetchone()
-            if last_seen_row and last_seen_row[0]:
-                try:
-                    last_seen_dt = datetime.fromisoformat(last_seen_row[0])
-                    last_seen_older_than_30m = (datetime.now(timezone.utc) - last_seen_dt).total_seconds() > 1800
-                except Exception:
-                    last_seen_older_than_30m = False
-
-            if (not fr24_circuit_open and reg and reg != 'n/a'
-                    and (last_seen_older_than_30m or should_fetch_fr24_meta)):
+            if reg and reg != 'n/a' and not fr24_cooldown.remaining_seconds():
                 fr24_page = None
                 try:
                     fr24_page = browser.new_page()
-                    fr24_page.goto(f'https://www.flightradar24.com/data/aircraft/{reg.lower()}', wait_until='domcontentloaded', timeout=15000)
+                    open_fr24(fr24_page, f'https://www.flightradar24.com/data/aircraft/{reg.lower()}')
                     fr24_page.wait_for_timeout(1800)
                     op_loc = fr24_page.locator("label:text-is('OPERATOR') + span.details, label:text-is('Operator') + span.details").first
                     if op_loc.count() > 0:
@@ -234,8 +250,9 @@ with sync_playwright() as p:
                                     live_flight = None
                     if live_flight:
                         fr24_id = live_flight
+                    fr24_cooldown.success('operator_lookup_error')
                 except Exception as e:
-                    log_line({'event': 'operator_lookup_error', 'icao': hex, 'registration': reg, 'error': str(e)})
+                    log_fr24_failure('operator_lookup_error', hex, e)
                 finally:
                     if fr24_page is not None:
                         try:
@@ -360,7 +377,7 @@ with sync_playwright() as p:
             log_line({'event': 'error', 'icao': hex, 'error': str(e)})
             if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                 # 接收機頁面好可能成個唔響應，剩低嘅留返下個 cycle（180 秒後）再試
-                log_line({'event': 'abort_consecutive_errors', 'consecutive': consecutive_errors, 'remaining_hexes': len(hexes) - checked})
+                log_line({'event': 'abort_consecutive_errors', 'consecutive': consecutive_errors, 'remaining_hexes': len(hexes) - idx})
                 break
     browser.close()
 conn.commit()
@@ -386,4 +403,6 @@ cur.execute(
 )
 remaining = cur.fetchone()[0]
 conn.close()
-log_line({'event': 'done', 'checked': checked, 'updated': updated, 'errors': errors, 'remaining_without_reg': remaining, 'at': datetime.now(timezone.utc).isoformat()})
+log_line({'event': 'done', 'checked': checked, 'updated': updated, 'errors': errors,
+          'skipped_fr24_only': skipped_fr24_only, 'remaining_without_reg': remaining,
+          'at': datetime.now(timezone.utc).isoformat()})
