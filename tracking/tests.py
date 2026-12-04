@@ -11,6 +11,7 @@ SimpleTestCase 嘅話，`manage.py test` **完全唔會 create test database** �
 
 import tempfile
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +19,45 @@ from django.test import SimpleTestCase
 
 from tracking.management.commands import healthcheck_alert
 from tracking.services import queries
+
+
+class PassPipelineTests(SimpleTestCase):
+    def test_建立失敗會向排程報錯同保留原始資料(self):
+        from django.core.management.base import CommandError
+        from tracking.management.commands import ingest_pipeline
+
+        command = ingest_pipeline.Command()
+        steps = [('build_passes.py', None, 120, False), ('prune_raw.py', None, 60, True)]
+        with mock.patch.object(ingest_pipeline, 'PIPELINE', steps), \
+             mock.patch.object(ingest_pipeline, 'run_script', return_value=mock.Mock(returncode=1)) as run, \
+             mock.patch.object(command, '_heli_cluster_push') as cluster, \
+             mock.patch.object(command.stderr, 'write'):
+            with self.assertRaises(CommandError):
+                command.handle()
+        run.assert_called_once_with('build_passes.py', None, timeout=120)
+        cluster.assert_called_once()
+
+    def test_接收正常仍然可以見到_pass_落後(self):
+        from datetime import datetime, timedelta, timezone
+
+        latest = datetime.now(timezone.utc)
+        with mock.patch.object(healthcheck_alert, 'connection') as db:
+            query = db.cursor.return_value.__enter__.return_value
+            query.fetchone.return_value = (latest.isoformat(), (latest - timedelta(days=29)).isoformat())
+            self.assertEqual(healthcheck_alert._feed_progress(), (0, 29 * 1440, None))
+            query.fetchone.return_value = (latest.isoformat(), None)
+            self.assertEqual(healthcheck_alert._feed_progress(), (0, None, None))
+
+
+class Tar1090ProbeTests(SimpleTestCase):
+    def test_完整大回應同真正截斷可以分辨(self):
+        payload = b'{"aircraft":[' + b'{"hex":"abcdef"},' * 200 + b'{}]}'
+        with self.settings(PLANE_HISTORY={'source': {'aircraft_json_url': 'http://receiver.test'}}):
+            for data, expected in ((payload, 'ok'), (payload[:2048], 'bad-json')):
+                with self.subTest(expected=expected), mock.patch(
+                    'urllib.request.urlopen', return_value=BytesIO(data)
+                ):
+                    self.assertEqual(healthcheck_alert._probe_tar1090()[0], expected)
 
 
 class CategoryGroupTests(SimpleTestCase):

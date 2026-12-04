@@ -63,11 +63,14 @@ try:
     pass_count = cur.fetchone()['c']
     cur.execute('SELECT MAX(seen_at) AS ts FROM sightings_raw')
     last_seen = cur.fetchone()['ts']
+    cur.execute('SELECT MAX(last_seen) AS ts FROM aircraft_passes')
+    last_pass = cur.fetchone()['ts']
     conn.close()
     print('db: OK (mysql)')
     print(f'raw rows: {raw_count}')
     print(f'passes: {pass_count}')
     print(f'last sample: {fmt_ts(last_seen)}')
+    print(f'最新 pass: {fmt_ts(last_pass)}')
 except Exception as e:
     print(f'db: ERROR {e}')
 

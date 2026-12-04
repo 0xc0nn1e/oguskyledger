@@ -1,25 +1,24 @@
 import json
 from datetime import datetime, timedelta, timezone
+from pymysql.cursors import SSDictCursor
 
 from db import connect, dict_cursor, column_set
 
 PASS_GAP_MINUTES = 20
-# Incremental rebuild：只重砌近 REBUILD_DAYS 日嘅 pass，舊 pass 凍結保留，
-# 唔再每 cycle 由全史 full-rebuild（之前 O(所有歷史)/分鐘、無上限）。
-# 配合 retention（prune 舊 sightings_raw）：full rebuild 已退役，唔好再用。
+# 平時對近三日，停機超過三日就由最後一筆 pass 接住補。
 REBUILD_DAYS = 3
-# Scan 由 W - BUFFER_HOURS 開始，令跨越 W 邊界（first_seen<W、last_seen>=W）嘅 pass
-# 完整重砌唔被截斷。BUFFER 必須 > 最長 pass 時長（觀測 max ~9h；24h 有充足 margin）。
+# 多讀一日 raw 接返跨界 pass，已有 pass 更長就由佢嘅 first_seen 開始。
 BUFFER_HOURS = 24
 UTC = timezone.utc
 JST = timezone(timedelta(hours=9))
 
-_now = datetime.now(UTC)
-W = (_now - timedelta(days=REBUILD_DAYS)).isoformat()                         # 重砌 cutoff
-W_SCAN = (_now - timedelta(days=REBUILD_DAYS, hours=BUFFER_HOURS)).isoformat()  # scan 起點（含 buffer）
-
 conn = connect()
 cur = dict_cursor(conn)
+
+# 排程同手動補算共用同一把鎖，連線結束（包括中途失敗）會自動釋放。
+cur.execute("SELECT GET_LOCK('plane_history.build_passes', 10) AS locked")
+if cur.fetchone()['locked'] != 1:
+    raise RuntimeError('另一個程序正在建立 pass')
 
 # 自我修復 schema：from/to column + snapshots 表
 _pass_cols = column_set(conn, 'aircraft_passes')
@@ -40,6 +39,32 @@ cur.execute('''
 ''')
 conn.commit()
 
+# 同一個快照涵蓋 raw、舊 pass 同航線資料。成功先一次過寫入所有改動。
+cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+cur.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+cur.execute('SELECT MIN(seen_at) AS oldest FROM sightings_raw')
+oldest = cur.fetchone()['oldest']
+if oldest is None:
+    conn.close()
+    print(json.dumps({'passes_built': 0}, ensure_ascii=False))
+    raise SystemExit(0)
+cur.execute('SELECT MAX(last_seen) AS latest FROM aircraft_passes')
+latest = cur.fetchone()['latest']
+cutoff = min(datetime.now(UTC) - timedelta(days=REBUILD_DAYS),
+             datetime.fromisoformat(latest or oldest))
+W = max(cutoff.isoformat(), oldest)
+gap = timedelta(minutes=PASS_GAP_MINUTES)
+overlap = (datetime.fromisoformat(W) - gap).isoformat()
+cur.execute('SELECT * FROM aircraft_passes WHERE last_seen >= %s', (overlap,))
+existing = {}
+W_SCAN = (datetime.fromisoformat(W) - timedelta(hours=BUFFER_HOURS)).isoformat()
+for row in cur.fetchall():
+    key = (row['icao'], row['first_seen'])
+    if key in existing:
+        raise RuntimeError('同一架機有重複 pass 起點，請核對後再補算')
+    existing[key] = row
+    W_SCAN = min(W_SCAN, row['first_seen'])
+
 # 拎每組 (icao, flight) 最新一條 route snapshot，俾起 pass 嗰陣 lookup 用
 cur.execute(
     '''SELECT s.icao, s.flight, s.from_airport, s.to_airport
@@ -53,11 +78,9 @@ cur.execute(
 snapshot_map = {(r['icao'], r['flight']): (r['from_airport'], r['to_airport'])
                 for r in cur.fetchall()}
 
-# 只刪近窗（last_seen >= W）嘅 pass；舊 pass（last_seen < W）凍結保留。
-cur.execute('DELETE FROM aircraft_passes WHERE last_seen >= %s', (W,))
-
-# Scan 由 W_SCAN（含 buffer）起，等過界 pass 完整重砌；下面 insert 只揀返 last_seen >= W 嗰啲。
-cur.execute(
+# 串流讀取，停機後補多日都唔使將所有 raw 放入記憶體。
+raw_cursor = conn.cursor(SSDictCursor)
+raw_cursor.execute(
     '''
     SELECT
       s.icao,
@@ -71,19 +94,17 @@ cur.execute(
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
     WHERE s.seen_at >= %s
-    ORDER BY s.icao ASC, s.seen_at ASC
+    ORDER BY s.icao ASC, s.seen_at ASC, s.id ASC
     ''',
     (W_SCAN,)
 )
-rows = cur.fetchall()
-
 passes = []
 current = None
 last_dt = None
 
-for r in rows:
+for r in raw_cursor:
     dt = datetime.fromisoformat(r['seen_at'])
-    if current is None or r['icao'] != current['icao'] or (dt - last_dt) > timedelta(minutes=PASS_GAP_MINUTES):
+    if current is None or r['icao'] != current['icao'] or (dt - last_dt) > gap:
         if current is not None:
             passes.append(current)
         current = {
@@ -118,39 +139,47 @@ for r in rows:
         if not current['category'] and r['category']:
             current['category'] = r['category'].strip()
     last_dt = dt
+raw_cursor.close()
 
 if current is not None:
     passes.append(current)
 
-inserted = 0
+columns = ('pass_date', 'icao', 'flight', 'operator', 'country', 'category',
+           'first_seen', 'last_seen', 'samples', 'min_alt_baro', 'max_alt_baro',
+           'min_gs', 'max_gs', 'from_airport', 'to_airport')
+inserts = []
+updates = []
+built = 0
 for p in passes:
-    # buffer 區（last_seen < W）嘅 pass 冇被 DELETE，仲喺 DB，唔好重複 insert。
+    # 重疊區只用嚟接返跨界 pass。
     if p['last_seen'] < W:
         continue
-    pass_date = datetime.fromisoformat(p['first_seen']).astimezone(JST).strftime('%Y-%m-%d')
+    p['pass_date'] = datetime.fromisoformat(p['first_seen']).astimezone(JST).strftime('%Y-%m-%d')
     # per-pass from/to：用 (icao, flight) 喺 snapshot map 揾返。冇 callsign 就唔填，唔好亂用 registry 嘅最新一條。
-    from_airport = None
-    to_airport = None
-    if p['flight']:
-        snap = snapshot_map.get((p['icao'], p['flight']))
-        if snap:
-            from_airport, to_airport = snap
-    cur.execute(
-        '''
-        INSERT INTO aircraft_passes (
-          pass_date, icao, flight, operator, country, category,
-          first_seen, last_seen, samples, min_alt_baro, max_alt_baro, min_gs, max_gs,
-          from_airport, to_airport
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ''',
-        (
-            pass_date, p['icao'], p['flight'], p['operator'], p['country'], p['category'],
-            p['first_seen'], p['last_seen'], p['samples'], p['min_alt_baro'], p['max_alt_baro'], p['min_gs'], p['max_gs'],
-            from_airport, to_airport,
-        )
-    )
-    inserted += 1
+    key = (p['icao'], p['first_seen'])
+    p['from_airport'], p['to_airport'] = snapshot_map.get((p['icao'], p['flight']), (None, None))
+    values = tuple(p[col] for col in columns)
+    previous = existing.pop(key, None)
+    if previous is None:
+        inserts.append(values)
+    elif values != tuple(previous[col] for col in columns):
+        updates.append((*values, previous['pass_id']))
+    built += 1
 
+# 遲到嘅 raw 可能合併兩個舊 pass。只清理有完整 raw 可重算嘅近窗紀錄。
+obsolete = []
+for row in existing.values():
+    if row['last_seen'] >= W:
+        if row['first_seen'] < oldest:
+            raise RuntimeError('跨越保留邊界嘅 pass 缺少原始觀測，已停止重算')
+        obsolete.append((row['pass_id'],))
+cur.executemany('DELETE FROM aircraft_passes WHERE pass_id = %s', obsolete)
+cur.executemany('UPDATE aircraft_passes SET ' + ', '.join(col + ' = %s' for col in columns)
+                + ' WHERE pass_id = %s', updates)
+cur.executemany('INSERT INTO aircraft_passes (' + ', '.join(columns) + ') VALUES ('
+                + ', '.join(['%s'] * len(columns)) + ')', inserts)
 conn.commit()
 conn.close()
-print(json.dumps({'passes_built': inserted, 'window_days': REBUILD_DAYS, 'gap_minutes': PASS_GAP_MINUTES}, ensure_ascii=False))
+print(json.dumps({'passes_built': built, 'inserted': len(inserts), 'updated': len(updates),
+                  'removed': len(obsolete), 'from': W, 'window_days': REBUILD_DAYS,
+                  'gap_minutes': PASS_GAP_MINUTES}, ensure_ascii=False))

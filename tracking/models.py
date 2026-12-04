@@ -45,7 +45,7 @@ class Sighting(models.Model):
 class Pass(models.Model):
     """`aircraft_passes`：每 20 分鐘 gap 聚合一個 pass。"""
 
-    pass_id = models.AutoField(primary_key=True)
+    pass_id = models.BigAutoField(primary_key=True)
     pass_date = models.CharField(max_length=16, db_index=True)  # 'YYYY-MM-DD' (JST)
     icao = models.CharField(max_length=16, db_index=True)
     flight = models.CharField(max_length=32, blank=True, null=True)
@@ -66,8 +66,7 @@ class Pass(models.Model):
         db_table = 'aircraft_passes'
         indexes = [
             models.Index(fields=['icao', 'pass_date'], name='idx_passes_icao_date'),
-            # incremental build_passes 每 cycle `DELETE … WHERE last_seen >= W`，
-            # 冇呢個 index 就 full-scan 成個（永遠增長嘅）aircraft_passes
+            # 用最新 pass 定補算起點，再按時間窗揀已有紀錄。
             models.Index(fields=['last_seen'], name='idx_passes_last_seen'),
         ]
 

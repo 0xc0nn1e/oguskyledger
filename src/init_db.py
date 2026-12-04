@@ -71,7 +71,7 @@ DDL = [
     """,
     """
     CREATE TABLE IF NOT EXISTS aircraft_passes (
-      pass_id      INT AUTO_INCREMENT PRIMARY KEY,
+      pass_id      BIGINT AUTO_INCREMENT PRIMARY KEY,
       pass_date    VARCHAR(16) NOT NULL,
       icao         VARCHAR(16) NOT NULL,
       flight       VARCHAR(32),

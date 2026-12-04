@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
 from tracking.services.queries import query_live
@@ -42,9 +42,11 @@ class Command(BaseCommand):
     help = '跑成個 60 秒 pipeline：ingest → enrich → build_passes（sequential）+ 直升機群集 push。'
 
     def handle(self, *args, **opts):
-        self._run_pipeline()
-        # 唔理 pipeline 有冇中途 stop，都試做 cluster push（只靠即時 live 快照，獨立於上面 step）。
-        self._heli_cluster_push()
+        try:
+            self._run_pipeline()
+        finally:
+            # 即時群集提示獨立於 pass；必要步驟嘅失敗仍要交返畀 launchd。
+            self._heli_cluster_push()
 
     def _run_pipeline(self):
         for script, script_args, timeout, lenient in PIPELINE:
@@ -54,7 +56,7 @@ class Command(BaseCommand):
             except Exception as e:
                 self.stderr.write(self.style.ERROR(f'{script} crashed: {e!r}'))
                 if not lenient:
-                    return
+                    raise CommandError(f'{script} 執行失敗') from e
                 continue
             duration = time.monotonic() - start
             if r.returncode != 0:
@@ -62,7 +64,7 @@ class Command(BaseCommand):
                 fn = self.style.WARNING if lenient else self.style.ERROR
                 self.stderr.write(fn(f'{tag} {script} rc={r.returncode} duration={duration:.1f}s'))
                 if not lenient:
-                    return  # 非容錯 step 失敗就 stop pipeline（同舊 run_ingest.sh `set -e` 邏輯一致）
+                    raise CommandError(f'{script} 執行失敗（結束碼 {r.returncode}）')
 
     def _heli_cluster_push(self):
         """直升機群集 → push（cooldown 內 dedup，借 push_log，零新表）。

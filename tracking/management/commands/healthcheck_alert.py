@@ -4,7 +4,8 @@ Diagnose 兩條 path：
   1. MySQL 連到 → SQL `SELECT 1` 正常
   2. tar1090 source URL 通 → HTTP 200 + JSON parse 到
 
-另外獨立監察兩樣嘢（各有自己 dedup，唔影響 feed alert）：
+另外獨立監察（各有自己 dedup）：
+  - 原始觀測繼續更新，但 pass 落後超過一小時
   - chromium headless process 堆積
   - gunicorn WORKER TIMEOUT（有 request hang 爆 --timeout）
 
@@ -67,22 +68,25 @@ def _send(message):
     return send_push(secret, message)
 
 
-def _last_sighting_age_min():
-    """Query MAX(seen_at) 計幾耐之前 ingest 過。回 (age_minutes, db_error_string)。"""
+def _feed_progress():
+    """回傳 raw 距今分鐘、pass 落後 raw 分鐘同 DB 錯誤。"""
     try:
         with connection.cursor() as cur:
-            cur.execute('SELECT MAX(seen_at) FROM sightings_raw')
-            row = cur.fetchone()
+            cur.execute('SELECT (SELECT MAX(seen_at) FROM sightings_raw), '
+                        '(SELECT MAX(last_seen) FROM aircraft_passes)')
+            raw_ts, pass_ts = cur.fetchone()
     except Exception as e:
-        return None, str(e)[:120]
-    if not row or not row[0]:
-        return None, 'no rows'
+        return None, None, str(e)[:120]
+    if not raw_ts:
+        return None, None, 'no rows'
     try:
-        last_dt = datetime.fromisoformat(row[0])
+        last_dt = datetime.fromisoformat(raw_ts)
+        lag = (last_dt - datetime.fromisoformat(pass_ts)) if pass_ts else None
     except ValueError:
-        return None, 'invalid timestamp'
+        return None, None, 'invalid timestamp'
     age_sec = (datetime.now(timezone.utc) - last_dt).total_seconds()
-    return max(0, int(age_sec / 60)), None
+    lag_min = max(0, int(lag.total_seconds() / 60)) if lag is not None else None
+    return max(0, int(age_sec / 60)), lag_min, None
 
 
 def _chromium_count():
@@ -145,12 +149,10 @@ def _probe_tar1090():
         return 'config-missing', 'no aircraft_json_url 喺 config.json'
     try:
         with urllib.request.urlopen(url, timeout=8) as resp:
-            data = resp.read(2048).decode('utf-8', errors='replace')
-        try:
-            json.loads(data)
-            return 'ok', None
-        except json.JSONDecodeError:
-            return 'bad-json', data[:80]
+            json.load(resp)
+        return 'ok', None
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        return 'bad-json', str(e)[:80]
     except urllib.error.HTTPError as e:
         return str(e.code), e.reason
     except Exception as e:
@@ -161,7 +163,7 @@ class Command(BaseCommand):
     help = 'Push 通知如果 ingest feed 停咗超過 1 小時。'
 
     def handle(self, *args, **opts):
-        age_min, db_err = _last_sighting_age_min()
+        age_min, pass_lag, db_err = _feed_progress()
         state = _read_state()
         now_t = time.time()
 
@@ -212,6 +214,16 @@ class Command(BaseCommand):
             self.stdout.write('worker timeout 冇新增')
         if commit_offset and new_offset is not None and new_offset != state.get('error_log_offset'):
             state['error_log_offset'] = new_offset
+        if db_err is None and age_min < THRESHOLD_MIN:
+            if pass_lag is not None and pass_lag < THRESHOLD_MIN:
+                state.pop('pass_last_alert_at', None)
+            elif now_t - state.get('pass_last_alert_at', 0) >= DEDUP_HOURS * 3600:
+                detail = '未有 pass' if pass_lag is None else f'pass 落後 {pass_lag} 分鐘'
+                msg = f'原始觀測持續更新，但{detail}，請檢查 build_passes'
+                self.stderr.write(self.style.WARNING(msg))
+                status = _send(msg)
+                if status and 200 <= status < 300:
+                    state['pass_last_alert_at'] = now_t
         _write_state(state)
 
         # Recovery case：之前 alert 過，而家 feed 返來
