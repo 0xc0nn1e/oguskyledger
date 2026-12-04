@@ -1,4 +1,4 @@
-Django==5.2.14
+Django==5.2.20
 PyMySQL==1.2.0
 asgiref==3.11.1
 django-filter==25.2
