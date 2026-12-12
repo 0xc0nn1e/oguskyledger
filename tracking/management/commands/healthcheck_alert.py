@@ -9,11 +9,13 @@ Diagnose 兩條 path：
   - chromium headless process 堆積
   - gunicorn WORKER TIMEOUT（有 request hang 爆 --timeout）
   - 備份（config 有 backup.dir 先查）：目錄唔見、未有備份、最新一份超過 36 小時
+  - raw 存檔（src/raw_archive.py）：未存檔超過 1 日（prune 會停咗刪，raw 喺 MySQL 積）
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
   ALERT · feed 無 update 65m · DB down: 2003 Can't connect
   ALERT · gunicorn worker timeout ×2（pid 1024, 1025）· 有 request hang 爆 30s…
+  ALERT · raw 存檔落後 2 日（最舊未存檔 2026-12-10 UTC）· prune 停咗刪…
   ✓ recovered · feed 返來啦（last seen 0m ago）
 
 Dedup：上次 alert < 6 小時前 skip，避免重複轟炸。
@@ -30,8 +32,9 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
-from django.db import connection
+from django.db import DatabaseError, connection
 
+from src import raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
 from tracking.services import maintenance
 
@@ -48,6 +51,10 @@ BACKUP_MAX_AGE_HOURS = 36   # daily_maintenance 每日 04:30 備份一次；超�
 BACKUP_DEDUP_HOURS = 24
 # 網絡碟斷線嗰陣 stat() 可以卡幾分鐘；healthcheck 係 serial job，卡住就連 feed alert 都出唔到
 BACKUP_PROBE_SECONDS = 10
+# raw 存檔：UTC 每日 00:10 後先會出尋日嘅檔，所以平時最多 1 日未存檔；2 日或以上即係落後
+# 超過 1 日。存檔停咗 prune 就唔刪，唔會失資料，但 raw 會喺 MySQL 一路積（約 8 MB／日）。
+ARCHIVE_MAX_PENDING_DAYS = 1
+ARCHIVE_DEDUP_HOURS = 24
 
 
 def _read_state():
@@ -210,6 +217,31 @@ def _backup_problem(now_t):
     return found.get('problem')
 
 
+def _archive_problem(oldest, archived, now):
+    """raw 存檔落後超過 ARCHIVE_MAX_PENDING_DAYS 日就回問題描述，否則 None。
+
+    oldest：MySQL 最舊 raw 嘅 seen_at；archived：已存檔嘅 UTC 日（set of date）。
+    """
+    pending = raw_archive.days_to_export(oldest, archived, now)
+    if len(pending) <= ARCHIVE_MAX_PENDING_DAYS:
+        return None
+    return (f'raw 存檔落後 {len(pending)} 日（最舊未存檔 {pending[0].isoformat()} UTC）'
+            f'· prune 停咗刪，raw 喺 MySQL 積緊 · 查 django-ingest.log 嘅 archive_raw')
+
+
+def _archive_check(now):
+    """讀 MySQL 最舊 raw 同存檔目錄再判斷。DB 讀唔到由 feed alert 報，呢度唔重複報。"""
+    try:
+        oldest = raw_archive.oldest_seen_at(connection)
+    except DatabaseError:
+        return None
+    try:
+        archived = raw_archive.archived_days()
+    except OSError as e:
+        return f'讀唔到 raw 存檔目錄：{e}'
+    return _archive_problem(oldest, archived, now)
+
+
 class Command(BaseCommand):
     help = 'Push 通知如果 ingest feed 停咗超過 1 小時。'
 
@@ -290,6 +322,9 @@ class Command(BaseCommand):
 
         # 備份 check：外置碟 / NAS 冇掛、或者備份停咗，獨立 dedup 24 小時
         self._flag_alert(state, 'backup', _backup_problem(now_t), now_t, BACKUP_DEDUP_HOURS)
+        # raw 存檔 check：落後超過 1 日，獨立 dedup 24 小時
+        self._flag_alert(state, 'archive', _archive_check(datetime.now(timezone.utc)), now_t,
+                         ARCHIVE_DEDUP_HOURS)
 
         if db_err is None and age_min < THRESHOLD_MIN:
             if pass_lag is not None and pass_lag < THRESHOLD_MIN:

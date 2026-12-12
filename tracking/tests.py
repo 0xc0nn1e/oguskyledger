@@ -14,7 +14,7 @@ import json
 import signal
 import tempfile
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
@@ -714,6 +714,36 @@ class BackupAlertTests(SimpleTestCase):
             command._flag_alert(state, 'backup', '備份目錄唔見咗', self.NOW + 27 * 3600, 24)
             self.assertEqual(send.call_count, 3)          # 好返之後再出事 = 新事故，即刻 push
         self.assertEqual(send.call_args.args, ('ALERT · 備份目錄唔見咗',))
+
+
+class ArchiveAlertTests(SimpleTestCase):
+    """`healthcheck_alert` 嘅 raw 存檔 check：未存檔超過 1 日先報。"""
+
+    NOW = datetime(2026, 12, 12, 5, 0, tzinfo=timezone.utc)
+    OLDEST = '2026-11-12T05:00:00.123456+00:00'
+
+    def _archived(self, *missing):
+        days = {date(2026, 11, 12) + timedelta(days=i) for i in range(30)}   # 11-12 至 12-11
+        return days - {date.fromisoformat(d) for d in missing}
+
+    def test_齊晒或者只係尋日未出都唔報(self):
+        # UTC 00:10 後尋日先會出檔，所以落後 1 日係正常
+        self.assertIsNone(healthcheck_alert._archive_problem(self.OLDEST, self._archived(), self.NOW))
+        self.assertIsNone(healthcheck_alert._archive_problem(
+            self.OLDEST, self._archived('2026-12-11'), self.NOW))
+        self.assertIsNone(healthcheck_alert._archive_problem(None, set(), self.NOW))   # 冇 raw
+
+    def test_落後兩日就報_講埋最舊嗰日(self):
+        problem = healthcheck_alert._archive_problem(
+            self.OLDEST, self._archived('2026-12-10', '2026-12-11'), self.NOW)
+        self.assertIn('落後 2 日', problem)
+        self.assertIn('2026-12-10', problem)
+
+    def test_DB_讀唔到唔重複報(self):
+        from django.db import OperationalError
+        with mock.patch.object(healthcheck_alert.raw_archive, 'oldest_seen_at',
+                               side_effect=OperationalError('down')):
+            self.assertIsNone(healthcheck_alert._archive_check(self.NOW))
 
 
 class FeedFilterTests(SimpleTestCase):

@@ -153,7 +153,7 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）
 - `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country（唔會用空值覆蓋 browser / FR24 補回嘅 operator）
 - `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `aircraft_route_snapshots` 揾返 per-pass FROM / TO
-- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死；`backup.dir` 有填就順手睇備份有冇過期
+- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死；`backup.dir` 有填就順手睇備份有冇過期；raw 存檔落後超過 1 日都會推
 - `manage.py refresh_stats_cache`：背景預先計算 `/api/stats` 同 `/api/discover` 嘅持久 JSON 快照，原子寫入 `data/stats-cache.json`（計唔到就保留舊檔）
 - `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」）。`--only rotate` / `--only backup` 淨係做其中一樣
 

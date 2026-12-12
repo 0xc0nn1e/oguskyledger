@@ -153,7 +153,7 @@ Rules:
 - `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day)
 - `manage.py enrich_operator`: fills operator / operator_country by flight prefix (won't overwrite a browser/FR24-filled operator with a blank)
 - `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `aircraft_route_snapshots`
-- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090; when `backup.dir` is set it also checks that backups are not stale
+- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090; when `backup.dir` is set it also checks that backups are not stale; it also alerts when the raw archive falls more than a day behind
 - `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run)
 - `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below). `--only rotate` / `--only backup` runs just one of them
 
