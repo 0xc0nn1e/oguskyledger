@@ -8,6 +8,7 @@ Diagnose 兩條 path：
   - 原始觀測繼續更新，但 pass 落後超過一小時
   - chromium headless process 堆積
   - gunicorn WORKER TIMEOUT（有 request hang 爆 --timeout）
+  - 備份（config 有 backup.dir 先查）：目錄唔見、未有備份、最新一份超過 36 小時
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
@@ -21,6 +22,7 @@ State 存喺 data/.healthcheck_state.json。launchd 用 StartInterval=900（15 �
 
 import json
 import subprocess
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -29,6 +31,8 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection
+
+from tracking.services import maintenance
 
 
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
@@ -39,6 +43,10 @@ CHROME_PROC_ALERT = 30   # chromium headless 超過呢個數就 alert（正常 b
 # Worker timeout 係「事件」唔係「水平」，用短 dedup：一次事故通常爆幾單
 # （2026-08-13 十七分鐘內五單），1 小時夠收埋一個 burst，又唔會蓋走下一單事故。
 WORKER_TIMEOUT_DEDUP_HOURS = 1
+BACKUP_MAX_AGE_HOURS = 36   # daily_maintenance 每日 04:30 備份一次；超過 36 小時即係最少漏咗一日
+BACKUP_DEDUP_HOURS = 24
+# 網絡碟斷線嗰陣 stat() 可以卡幾分鐘；healthcheck 係 serial job，卡住就連 feed alert 都出唔到
+BACKUP_PROBE_SECONDS = 10
 
 
 def _read_state():
@@ -104,7 +112,7 @@ def _scan_worker_timeouts(state):
     """由上次 offset 掃 django-error.log 新增部分，數 gunicorn WORKER TIMEOUT。
 
     回 (count, sample_pids, new_offset)。用 byte offset 而唔係每次讀成個檔，
-    因為個 log 冇 rotation，只會愈嚟愈大。
+    因為個 log 要大過 50 MB 先會俾 daily_maintenance rotate。
 
     背景：`WORKER TIMEOUT` 係 arbiter 見到 worker 超過 --timeout 冇 heartbeat 先出，
     之後 3-5 秒補一發 SIGKILL。要同 2026-06-13 嗰批「冇 WORKER TIMEOUT 前置」嘅
@@ -120,7 +128,7 @@ def _scan_worker_timeouts(state):
     # 第一次跑：淨係記低而家個位，唔好就住兩個月歷史狂 push。
     if offset is None:
         return 0, [], size
-    # 檔案縮咗（有人清過 / 將來加 rotation）→ 由頭再嚟
+    # 檔案縮咗（daily_maintenance rotate 咗 / 有人清過）→ 由頭再嚟
     if offset > size:
         offset = 0
 
@@ -159,8 +167,64 @@ def _probe_tar1090():
         return 'unreachable', str(e)[:80]
 
 
+def _backup_problem(now_t):
+    """config 有 backup.dir 先查；回問題描述，冇問題（或者未啟用）回 None。
+
+    喺 daemon thread 度查，最多等 BACKUP_PROBE_SECONDS：NAS 斷線時 stat() 可以卡好耐。
+    """
+    cfg = maintenance.backup_settings(settings.PLANE_HISTORY)
+    if not cfg['dir']:
+        return None
+    found = {}
+
+    def probe():
+        try:
+            target = Path(cfg['dir'])
+            if not target.is_dir():
+                found['problem'] = f'備份目錄唔見咗：{target}（外置碟 / NAS 冇掛？）'
+                return
+            files = maintenance.backup_files(target)
+            if not files:
+                found['problem'] = '備份目錄入面未有備份'
+                return
+            age_h = (now_t - maintenance.backup_time(files[-1].name).timestamp()) / 3600
+            if age_h > BACKUP_MAX_AGE_HOURS:
+                found['problem'] = f'最新備份已經係 {age_h:.0f} 小時前（{files[-1].name}）'
+        except (OSError, ValueError) as e:   # ValueError：檔名格式啱但日期唔存在
+            found['problem'] = f'讀唔到備份目錄：{e}'
+
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(BACKUP_PROBE_SECONDS)
+    if worker.is_alive():
+        return f'備份目錄 {BACKUP_PROBE_SECONDS} 秒都冇回應（NAS 斷線？）'
+    return found.get('problem')
+
+
 class Command(BaseCommand):
     help = 'Push 通知如果 ingest feed 停咗超過 1 小時。'
+
+    def _flag_alert(self, state, key, problem, now_t, dedup_hours):
+        """獨立 alert 共用嘅 flag + dedup，做法同 chromium alert 一樣。
+
+        problem 係 None 即係正常，清走 flag。有問題嘅話，新事故即刻 push，持續有問題就
+        每 dedup_hours 先再 push 一次。送到（2xx）先記低，送唔到下個 cycle（15 分鐘後）重試。
+        state 由 caller 寫返落檔。
+        """
+        flag, last = f'{key}_alerted', f'{key}_last_alert_at'
+        if problem is None:
+            if state.pop(flag, None):
+                state.pop(last, None)
+                self.stdout.write(f'{key} 回復正常')
+            return
+        self.stdout.write(self.style.WARNING(f'{key}: {problem}'))
+        if state.get(flag) and (now_t - state.get(last, 0.0)) / 3600 < dedup_hours:
+            return
+        status = _send(f'ALERT · {problem}')
+        if status and 200 <= status < 300:
+            state.update({flag: True, last: now_t})
+        else:
+            self.stdout.write(self.style.ERROR(f'{key} alert push failed (status={status})'))
 
     def handle(self, *args, **opts):
         age_min, pass_lag, db_err = _feed_progress()
@@ -214,6 +278,10 @@ class Command(BaseCommand):
             self.stdout.write('worker timeout 冇新增')
         if commit_offset and new_offset is not None and new_offset != state.get('error_log_offset'):
             state['error_log_offset'] = new_offset
+
+        # 備份 check：外置碟 / NAS 冇掛、或者備份停咗，獨立 dedup 24 小時
+        self._flag_alert(state, 'backup', _backup_problem(now_t), now_t, BACKUP_DEDUP_HOURS)
+
         if db_err is None and age_min < THRESHOLD_MIN:
             if pass_lag is not None and pass_lag < THRESHOLD_MIN:
                 state.pop('pass_last_alert_at', None)

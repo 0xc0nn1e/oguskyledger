@@ -31,5 +31,11 @@
     "csrf_trusted_origins": [
       "https://your-domain.example.com"
     ]
+  },
+  "backup": {
+    "dir": "",
+    "container": "mysql",
+    "docker_bin": "/usr/local/bin/docker",
+    "keep": 14
   }
 }

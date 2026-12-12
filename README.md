@@ -103,11 +103,11 @@ python3.14 -m venv .venv
 .venv/bin/python manage.py refresh_stats_cache
 ```
 
-## 自動執行（launchd · 5 個 plist）
+## 自動執行（launchd · 6 個 plist）
 
 ```bash
-cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache}.plist ~/Library/LaunchAgents/
-for L in web ingest backfill healthcheck stats-cache; do
+cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache,maintenance}.plist ~/Library/LaunchAgents/
+for L in web ingest backfill healthcheck stats-cache maintenance; do
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.connie.plane-history.$L.plist
 done
 ```
@@ -119,6 +119,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | 預先計算 `/api/stats` + `/api/discover` 持久快照 | StartInterval=3600 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 | 每日 04:30 |
 
 `ingest_pipeline` 入面 sequence：
 
@@ -152,8 +153,9 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）
 - `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country（唔會用空值覆蓋 browser / FR24 補回嘅 operator）
 - `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `aircraft_route_snapshots` 揾返 per-pass FROM / TO
-- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死
+- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死；`backup.dir` 有填就順手睇備份有冇過期
 - `manage.py refresh_stats_cache`：背景預先計算 `/api/stats` 同 `/api/discover` 嘅持久 JSON 快照，原子寫入 `data/stats-cache.json`（計唔到就保留舊檔）
+- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」）。`--only rotate` / `--only backup` 淨係做其中一樣
 
 過渡期：management command 全部 thin wrapper（`tracking/services/runner.py` → `subprocess.run`），裡面跑舊 `src/*.py` 嘅 logic。第二期可以慢慢 refactor 入 `tracking/services/` + `enrichment/services/` 做 import 模式。
 
@@ -161,11 +163,30 @@ done
 
 ## Logs / DB
 
-- `data/django-{web,ingest,backfill,healthcheck,stats-cache}.{log,err}`：5 個 launchd job 各自 stdout / stderr
+- `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`：6 個 launchd job 各自 stdout / stderr
 - `data/ingest.log` / `data/browser_bulk_backfill.log`：舊 script 直接寫嘅 detailed log
+- 舊 log：`*.log.1`（啱啱改名）同 `*.log.1.gz` … `*.log.3.gz`（`daily_maintenance` 壓縮，`.1.gz` 最新）
 - `data/.healthcheck_state.json`：feed watchdog 嘅 dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` 嘅每小時統計快照（`refresh_stats_cache` 寫，web request 只讀）
 - MySQL：`127.0.0.1:3306`，DB `plane_history`（connection info 喺 `src/config.json` 入面）
+
+## 備份
+
+`daily_maintenance` 每日 04:30 用 `docker exec … mysqldump --single-transaction` 備份 `plane_history` DB（`sightings_raw` 除外：MySQL 只留 30 日，長期 raw 喺 `data/raw-archive/`），gzip 後寫入 `backup.dir`，順手將 `data/raw-archive/` 未有嘅日檔抄過去 `backup.dir/raw-archive/`。DB 備份留最新 14 份（`backup.keep`），raw 存檔永遠唔刪。
+
+- 啟用：喺外置碟 / NAS 開個目錄，填入 `src/config.json` → `backup.dir`；`backup.container` 係 MySQL 嘅 Docker container 名。`dir` 留空 = 未啟用，`daily_maintenance` 只會印 `backup_skipped`
+- 目錄唔存在就當失敗，**唔會自動建立**：碟冇掛嗰陣唔會靜靜雞寫落系統碟
+- 密碼經環境變數 `MYSQL_PWD` 帶入 container，唔會出現喺 `ps` 睇到嘅 argv；備份檔權限 0600（入面有 `auth_user` 密碼 hash 同 session）
+- 先寫暫存檔，驗過 mysqldump 尾行 `Dump completed` 同 gzip CRC 先改做正式檔名，唔會留低半截備份
+- `healthcheck_alert`：`backup.dir` 有填嘅話，目錄唔見、未有備份或者最新一份超過 36 小時都會 push（24 小時 dedup）
+- 手動備份：`.venv/bin/python manage.py daily_maintenance --only backup`
+- 還原：先 `launchctl bootout` ingest / backfill job，再跑下面（會 DROP 再重建備份入面嘅表，`sightings_raw` 唔郁）：
+
+```bash
+read -rs MYSQL_PWD && export MYSQL_PWD
+gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
+  | docker exec -i -e MYSQL_PWD <container> mysql -u plane_history plane_history
+```
 
 ## Web UI
 

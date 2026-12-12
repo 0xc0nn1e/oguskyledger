@@ -103,11 +103,11 @@ python3.14 -m venv .venv
 .venv/bin/python manage.py refresh_stats_cache
 ```
 
-## Auto-run (launchd · 5 plists)
+## Auto-run (launchd · 6 plists)
 
 ```bash
-cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache}.plist ~/Library/LaunchAgents/
-for L in web ingest backfill healthcheck stats-cache; do
+cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache,maintenance}.plist ~/Library/LaunchAgents/
+for L in web ingest backfill healthcheck stats-cache maintenance; do
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.connie.plane-history.$L.plist
 done
 ```
@@ -119,6 +119,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots | StartInterval=3600 |
+| `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup | daily 04:30 |
 
 The sequence inside `ingest_pipeline`:
 
@@ -152,8 +153,9 @@ Rules:
 - `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day)
 - `manage.py enrich_operator`: fills operator / operator_country by flight prefix (won't overwrite a browser/FR24-filled operator with a blank)
 - `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `aircraft_route_snapshots`
-- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090
+- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090; when `backup.dir` is set it also checks that backups are not stale
 - `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run)
+- `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below). `--only rotate` / `--only backup` runs just one of them
 
 Transitional: the management commands are all thin wrappers (`tracking/services/runner.py` → `subprocess.run`) running the old `src/*.py` logic. A second phase will gradually refactor that into `tracking/services/` + `enrichment/services/` as imports.
 
@@ -161,11 +163,30 @@ The old `src/*.py` stays in the working tree as a rollback safety net. After 14 
 
 ## Logs / DB
 
-- `data/django-{web,ingest,backfill,healthcheck,stats-cache}.{log,err}`: stdout / stderr for each of the 5 launchd jobs
+- `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`: stdout / stderr for each of the 6 launchd jobs
 - `data/ingest.log` / `data/browser_bulk_backfill.log`: detailed logs written directly by the old scripts
+- Old logs: `*.log.1` (just renamed) and `*.log.1.gz` … `*.log.3.gz` (compressed by `daily_maintenance`, `.1.gz` is the newest)
 - `data/.healthcheck_state.json`: the feed watchdog's dedup state (last_alert_at + last_alerted)
 - `data/stats-cache.json`: the hourly statistics snapshot behind `/api/stats` + `/api/discover` (written by `refresh_stats_cache`, read-only for web requests)
 - MySQL: `127.0.0.1:3306`, DB `plane_history` (connection info in `src/config.json`)
+
+## Backup
+
+Every day at 04:30, `daily_maintenance` backs up the `plane_history` DB with `docker exec … mysqldump --single-transaction` (except `sightings_raw`: MySQL keeps only 30 days of it, and long-term raw lives in `data/raw-archive/`), gzips it into `backup.dir`, and copies any `data/raw-archive/` day files the backup does not have yet into `backup.dir/raw-archive/`. The newest 14 DB backups are kept (`backup.keep`); archived raw days are never deleted.
+
+- To enable: create a directory on an external disk / NAS and put it in `src/config.json` → `backup.dir`; `backup.container` is the name of the MySQL Docker container. An empty `dir` means disabled, and `daily_maintenance` only prints `backup_skipped`
+- A missing directory is a failure and is **never created automatically**, so an unmounted disk can't silently send backups to the system disk
+- The password reaches the container through the `MYSQL_PWD` environment variable, never through the argv that `ps` shows; backup files are mode 0600 (they hold `auth_user` password hashes and sessions)
+- The dump goes to a temporary file first and only takes its final name after the mysqldump `Dump completed` trailer and the gzip CRC check out, so no half-written backup is left behind
+- `healthcheck_alert`: when `backup.dir` is set, it pushes if the directory is missing, there is no backup yet, or the newest one is over 36 hours old (24-hour dedup)
+- Manual backup: `.venv/bin/python manage.py daily_maintenance --only backup`
+- Restore: `launchctl bootout` the ingest / backfill jobs first, then run the following (it drops and recreates the tables in the backup; `sightings_raw` is untouched):
+
+```bash
+read -rs MYSQL_PWD && export MYSQL_PWD
+gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
+  | docker exec -i -e MYSQL_PWD <container> mysql -u plane_history plane_history
+```
 
 ## Web UI
 

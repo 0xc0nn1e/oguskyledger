@@ -104,11 +104,11 @@ python3.14 -m venv .venv
 .venv/bin/python manage.py refresh_stats_cache
 ```
 
-## 自動実行（launchd · 5 つの plist）
+## 自動実行（launchd · 6 つの plist）
 
 ```bash
-cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache}.plist ~/Library/LaunchAgents/
-for L in web ingest backfill healthcheck stats-cache; do
+cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache,maintenance}.plist ~/Library/LaunchAgents/
+for L in web ingest backfill healthcheck stats-cache maintenance; do
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.connie.plane-history.$L.plist
 done
 ```
@@ -120,6 +120,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | `/api/stats` + `/api/discover` の永続 snapshot を事前計算 | StartInterval=3600 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ | 毎日 04:30 |
 
 `ingest_pipeline` 内の sequence：
 
@@ -153,8 +154,9 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill、`registration / country / aircraft_type / operator` 欠けの ICAO を掃いて DB に書き戻し、補完後 HKE / Hong Kong Express かつ callsign ブロードキャスト済みなら `HKE confirm` push（1 日 1 回）
 - `manage.py enrich_operator`：flight prefix で operator / operator_country を補完（browser / FR24 が補った operator を空値で上書きしない）
 - `manage.py build_passes`：20 分 gap で passes 集計；同時に `aircraft_route_snapshots` で per-pass FROM / TO を復元
-- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか
+- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。`backup.dir` 設定時はバックアップが古くなっていないかも確認
 - `manage.py refresh_stats_cache`：`/api/stats` と `/api/discover` の永続 JSON snapshot をバックグラウンドで事前計算し、`data/stats-cache.json` へアトミックに書き込み（計算失敗時は旧ファイルを保持）
+- `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）。`--only rotate` / `--only backup` で片方だけ実行
 
 過渡期：management command はすべて thin wrapper（`tracking/services/runner.py` → `subprocess.run`）で、中身は旧 `src/*.py` の logic を実行。第二期で `tracking/services/` + `enrichment/services/` に import 方式へ徐々に refactor 予定。
 
@@ -162,11 +164,30 @@ done
 
 ## Logs / DB
 
-- `data/django-{web,ingest,backfill,healthcheck,stats-cache}.{log,err}`：5 つの launchd job それぞれの stdout / stderr
+- `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`：6 つの launchd job それぞれの stdout / stderr
 - `data/ingest.log` / `data/browser_bulk_backfill.log`：旧 script が直接書く detailed log
+- 古い log：`*.log.1`（リネーム直後）と `*.log.1.gz` … `*.log.3.gz`（`daily_maintenance` が圧縮、`.1.gz` が最新）
 - `data/.healthcheck_state.json`：feed watchdog の dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` の毎時統計 snapshot（`refresh_stats_cache` が書き、web request は読むだけ）
 - MySQL：`127.0.0.1:3306`、DB `plane_history`（connection info は `src/config.json`）
+
+## バックアップ
+
+`daily_maintenance` が毎日 04:30 に `docker exec … mysqldump --single-transaction` で `plane_history` DB をバックアップし（`sightings_raw` は除外：MySQL には 30 日分しか残らず、長期の raw は `data/raw-archive/` にある）、gzip して `backup.dir` に書き込む。ついでに `data/raw-archive/` の日別ファイルのうちまだ無いものを `backup.dir/raw-archive/` へコピー。DB バックアップは最新 14 個を保持（`backup.keep`）、raw アーカイブは削除しない。
+
+- 有効化：外付けディスク / NAS にディレクトリを作り、`src/config.json` → `backup.dir` に設定。`backup.container` は MySQL の Docker container 名。`dir` が空なら無効で、`daily_maintenance` は `backup_skipped` を出すだけ
+- ディレクトリが無ければ失敗扱いで、**自動作成はしない**：ディスク未接続時に黙ってシステムディスクへ書かないため
+- パスワードは環境変数 `MYSQL_PWD` で container に渡し、`ps` で見える argv には出ない。バックアップファイルは 0600（`auth_user` のパスワードハッシュと session を含む）
+- まず一時ファイルに書き、mysqldump 末尾の `Dump completed` と gzip CRC を確認してから正式なファイル名にするので、書きかけのバックアップは残らない
+- `healthcheck_alert`：`backup.dir` 設定時、ディレクトリが無い・バックアップがまだ無い・最新が 36 時間以上前のいずれかで push（24 時間 dedup）
+- 手動バックアップ：`.venv/bin/python manage.py daily_maintenance --only backup`
+- 復元：先に ingest / backfill job を `launchctl bootout` してから以下を実行（バックアップ内の table を DROP して作り直す。`sightings_raw` はそのまま）：
+
+```bash
+read -rs MYSQL_PWD && export MYSQL_PWD
+gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
+  | docker exec -i -e MYSQL_PWD <container> mysql -u plane_history plane_history
+```
 
 ## Web UI
 

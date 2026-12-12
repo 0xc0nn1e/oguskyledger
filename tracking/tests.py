@@ -9,16 +9,20 @@ SimpleTestCase 嘅話，`manage.py test` **完全唔會 create test database** �
 一改成 `TestCase` 就會即刻試 create `test_plane_history`，唔好改。
 """
 
+import gzip
+import json
+import signal
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase
 
 from tracking.management.commands import healthcheck_alert
-from tracking.services import queries
+from tracking.services import maintenance, queries
 
 
 class PassPipelineTests(SimpleTestCase):
@@ -470,3 +474,233 @@ class PipelineOrderTests(SimpleTestCase):
         from tracking.management.commands import ingest_pipeline
         names = [step[0] for step in ingest_pipeline.PIPELINE]
         self.assertLess(names.index('archive_raw.py'), names.index('prune_raw.py'))
+
+
+class LogRotationTests(SimpleTestCase):
+    """`maintenance.rotate_logs()` —— 兩階段 rotation：今日改名，下一次先壓縮。"""
+
+    def _run(self, directory, **kwargs):
+        kwargs.setdefault('threshold', 100)
+        kwargs.setdefault('keep', 3)
+        return maintenance.rotate_logs(directory, **kwargs)
+
+    def test_超過門檻先改名_下一次先壓縮(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'big.log').write_bytes(b'x' * 200)
+            (d / 'small.err').write_bytes(b'y' * 10)
+            (d / 'stats-cache.json').write_bytes(b'z' * 500)
+            first = self._run(d)
+            self.assertEqual(first['rotated'], ['big.log'])
+            self.assertEqual(first['compressed'], [])
+            self.assertEqual((d / 'big.log.1').read_bytes(), b'x' * 200)
+            self.assertFalse((d / 'big.log').exists())
+            self.assertTrue((d / 'small.err').exists())
+            self.assertTrue((d / 'stats-cache.json').exists())
+
+            (d / 'big.log').write_bytes(b'new')   # 下一次 job 起身開咗新檔
+            second = self._run(d)
+            self.assertEqual(second['compressed'], ['big.log'])
+            self.assertEqual(second['rotated'], [])
+            self.assertFalse((d / 'big.log.1').exists())
+            with gzip.open(d / 'big.log.1.gz') as f:
+                self.assertEqual(f.read(), b'x' * 200)
+            self.assertEqual((d / 'big.log').read_bytes(), b'new')
+            self.assertEqual([p.name for p in d.iterdir() if p.name.startswith('.')], [])
+
+    def test_最多留_keep_代而且新嘅係_1(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for gen in range(5):
+                (d / 'job.err').write_bytes(bytes([65 + gen]) * 200)
+                self._run(d)
+            self._run(d)   # 壓埋最後嗰個 .1
+            names = sorted(p.name for p in d.iterdir())
+            self.assertEqual(names, ['job.err.1.gz', 'job.err.2.gz', 'job.err.3.gz'])
+            with gzip.open(d / 'job.err.1.gz') as f:
+                self.assertEqual(f.read(1), b'E')
+            with gzip.open(d / 'job.err.3.gz') as f:
+                self.assertEqual(f.read(1), b'C')
+
+    def test_搵唔到_gunicorn_pid_就唔郁_access_同_error_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'django-access.log').write_bytes(b'a' * 200)
+            with mock.patch.object(maintenance.os, 'kill') as kill:
+                result = self._run(d, web_pid=None)
+            self.assertEqual(result['skipped'], ['django-access.log'])
+            self.assertTrue((d / 'django-access.log').exists())
+            kill.assert_not_called()
+
+    def test_gunicorn_log_改名之後叫佢重開(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'django-error.log').write_bytes(b'e' * 200)
+            (d / 'django-ingest.log').write_bytes(b'i' * 200)
+            with mock.patch.object(maintenance.os, 'kill') as kill:
+                result = self._run(d, web_pid=4321)
+            kill.assert_called_once_with(4321, signal.SIGUSR1)
+            self.assertTrue(result['reopened_web'])
+            self.assertEqual(result['rotated'], ['django-error.log', 'django-ingest.log'])
+
+
+class BackupTests(SimpleTestCase):
+    """`maintenance.run_backup()` —— 密碼唔入 argv、唔完整唔留檔、目錄唔見唔自動建立。"""
+
+    SECRET = 'not-the-real-password'
+
+    def _plane_history(self, directory, keep=14):
+        return {
+            'mysql': {'user': 'plane_history', 'password': self.SECRET, 'database': 'plane_history'},
+            'backup': {'dir': str(directory), 'container': 'mysql', 'keep': keep},
+        }
+
+    def _popen(self, output, rc=0, calls=None):
+        def popen(cmd, env, stdout, stderr):
+            if calls is not None:
+                calls.append((cmd, env))
+            proc = mock.Mock()
+            proc.stdout = BytesIO(output)
+            proc.wait.return_value = rc
+            return proc
+        return popen
+
+    GOOD_DUMP = b'CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n-- Dump completed on 2026-12-12\n'
+    NOW = datetime(2026, 12, 12, 4, 30, tzinfo=timezone.utc)
+
+    def test_未設定目錄就跳過(self):
+        result = maintenance.run_backup({'mysql': {}, 'backup': {'dir': ''}})
+        self.assertIn('skipped', result)
+
+    def test_目錄唔存在就失敗而且唔會自動建立(self):
+        with tempfile.TemporaryDirectory() as d:
+            missing = Path(d) / 'not-mounted'
+            with self.assertRaises(maintenance.BackupError):
+                maintenance.run_backup(self._plane_history(missing), popen=self._popen(self.GOOD_DUMP))
+            self.assertFalse(missing.exists())
+
+    def test_密碼唔入_argv_經環境變數帶入_container(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            result = maintenance.run_backup(self._plane_history(d), now=self.NOW,
+                                            popen=self._popen(self.GOOD_DUMP, calls=calls),
+                                            raw_archive_dir=raw)
+            cmd, env = calls[0]
+            self.assertFalse(any(self.SECRET in part for part in cmd))
+            self.assertEqual(env['MYSQL_PWD'], self.SECRET)
+            self.assertEqual(cmd[1:5], ['exec', '-e', 'MYSQL_PWD', 'mysql'])
+            self.assertIn('--ignore-table=plane_history.sightings_raw', cmd)
+            self.assertEqual(result['file'], 'plane_history-20261212T043000Z.sql.gz')
+            backup = Path(d) / result['file']
+            with gzip.open(backup) as f:
+                self.assertEqual(f.read(), self.GOOD_DUMP)
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_輸出唔完整或者_rc_非零都唔會留低檔案(self):
+        for output, rc in ((b'CREATE TABLE t (id int);\n', 0), (self.GOOD_DUMP, 2)):
+            with self.subTest(rc=rc), tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(maintenance.BackupError):
+                    maintenance.run_backup(self._plane_history(d), now=self.NOW,
+                                           popen=self._popen(output, rc), raw_archive_dir=d)
+                self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_只留最新_keep_份而且唔掂其他檔(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            d = Path(d)
+            for stamp in ('20261201T043000Z', '20261202T043000Z', '20261203T043000Z'):
+                (d / f'plane_history-{stamp}.sql.gz').write_bytes(b'old')
+            (d / 'notes.txt').write_text('keep me')
+            result = maintenance.run_backup(self._plane_history(d, keep=2), now=self.NOW,
+                                            popen=self._popen(self.GOOD_DUMP), raw_archive_dir=raw)
+            self.assertEqual(result['removed'], ['plane_history-20261201T043000Z.sql.gz',
+                                                 'plane_history-20261202T043000Z.sql.gz'])
+            self.assertEqual(sorted(p.name for p in d.iterdir() if p.is_file()),
+                             ['notes.txt', 'plane_history-20261203T043000Z.sql.gz',
+                              'plane_history-20261212T043000Z.sql.gz'])
+
+    def test_raw_存檔抄過去_已有就跳過(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            raw = Path(raw)
+            (raw / 'sightings-2026-12-10.jsonl.gz').write_bytes(b'day10')
+            (raw / 'sightings-2026-12-11.jsonl.gz').write_bytes(b'day11')
+            first = maintenance.run_backup(self._plane_history(d), now=self.NOW,
+                                           popen=self._popen(self.GOOD_DUMP), raw_archive_dir=raw)
+            self.assertEqual(first['raw_archive_copied'], 2)
+            self.assertEqual((Path(d) / 'raw-archive' / 'sightings-2026-12-11.jsonl.gz').read_bytes(),
+                             b'day11')
+            again = maintenance.run_backup(self._plane_history(d), now=self.NOW.replace(hour=5),
+                                           popen=self._popen(self.GOOD_DUMP), raw_archive_dir=raw)
+            self.assertEqual(again['raw_archive_copied'], 0)
+
+
+class DailyMaintenanceCommandTests(SimpleTestCase):
+    def test_未設定備份唔當失敗_備份失敗就回非零(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        out = StringIO()
+        with self.settings(PLANE_HISTORY={'mysql': {}, 'backup': {'dir': ''}}):
+            call_command('daily_maintenance', '--only', 'backup', stdout=out)
+        self.assertEqual(json.loads(out.getvalue())['event'], 'backup_skipped')
+
+        with tempfile.TemporaryDirectory() as d, self.settings(PLANE_HISTORY={
+                'mysql': {}, 'backup': {'dir': str(Path(d) / 'not-mounted'), 'container': 'mysql'}}):
+            with self.assertRaises(CommandError):
+                call_command('daily_maintenance', '--only', 'backup', stdout=StringIO())
+
+
+class BackupAlertTests(SimpleTestCase):
+    """`healthcheck_alert` 嘅備份 check：backup.dir 有設定先查，同一單事故 24 小時先再 push。"""
+
+    NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc).timestamp()
+
+    def _backup_dir(self, directory):
+        return self.settings(PLANE_HISTORY={'backup': {'dir': str(directory)}})
+
+    def test_未設定就唔查(self):
+        with self.settings(PLANE_HISTORY={}):
+            self.assertIsNone(healthcheck_alert._backup_problem(self.NOW))
+
+    def test_目錄唔見_未有備份_太舊都算問題(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            with self._backup_dir(d / 'not-mounted'):
+                self.assertIn('唔見', healthcheck_alert._backup_problem(self.NOW))
+            with self._backup_dir(d):
+                self.assertIn('未有備份', healthcheck_alert._backup_problem(self.NOW))
+                (d / 'plane_history-20261212T043000Z.sql.gz').write_bytes(b'x')   # 31.5 小時前
+                self.assertIsNone(healthcheck_alert._backup_problem(self.NOW))
+                self.assertIn('38 小時前', healthcheck_alert._backup_problem(self.NOW + 6.5 * 3600))
+
+    def test_目錄冇回應唔會拖死_healthcheck(self):
+        release = threading.Event()
+
+        def hang(target):
+            release.wait(5)
+            return []
+
+        with tempfile.TemporaryDirectory() as d, self._backup_dir(d), \
+                mock.patch.object(healthcheck_alert, 'BACKUP_PROBE_SECONDS', 0.05), \
+                mock.patch.object(maintenance, 'backup_files', side_effect=hang):
+            problem = healthcheck_alert._backup_problem(self.NOW)
+        release.set()
+        self.assertIn('冇回應', problem)
+
+    def test_同一單事故_dedup_送唔到下次再試_好返就清(self):
+        command = healthcheck_alert.Command(stdout=StringIO())
+        state = {}
+        with mock.patch.object(healthcheck_alert, '_send', return_value=None) as send:
+            command._flag_alert(state, 'backup', '備份太舊', self.NOW, 24)
+        send.assert_called_once()
+        self.assertEqual(state, {})                       # 送唔到：唔記低，下個 cycle 再試
+        with mock.patch.object(healthcheck_alert, '_send', return_value=200) as send:
+            command._flag_alert(state, 'backup', '備份太舊', self.NOW, 24)
+            command._flag_alert(state, 'backup', '備份太舊', self.NOW + 3600, 24)
+            self.assertEqual(send.call_count, 1)          # 一個鐘後：dedup
+            command._flag_alert(state, 'backup', '備份太舊', self.NOW + 25 * 3600, 24)
+            self.assertEqual(send.call_count, 2)          # 過咗 24 小時：再提一次
+            command._flag_alert(state, 'backup', None, self.NOW + 26 * 3600, 24)
+            self.assertEqual(state, {})
+            command._flag_alert(state, 'backup', '備份目錄唔見咗', self.NOW + 27 * 3600, 24)
+            self.assertEqual(send.call_count, 3)          # 好返之後再出事 = 新事故，即刻 push
+        self.assertEqual(send.call_args.args, ('ALERT · 備份目錄唔見咗',))

@@ -172,11 +172,11 @@ def _scrub(line):
 
 
 # Dashboard 睇嘅 launchd job（同 src/healthcheck.py 一致）
-_DASH_JOBS = ['ingest', 'backfill', 'healthcheck', 'stats-cache', 'web']
+_DASH_JOBS = ['ingest', 'backfill', 'healthcheck', 'stats-cache', 'maintenance', 'web']
 # 出畀 dashboard 嘅 error log（只 basename，唔出絕對路徑；StandardErrorPath 先有 traceback）
 _DASH_LOGS = [
     'django-ingest.err', 'django-backfill.err', 'django-stats-cache.err',
-    'django-web.err', 'django-error.log',
+    'django-maintenance.err', 'django-web.err', 'django-error.log',
 ]
 
 
@@ -191,7 +191,7 @@ def query_dashboard():
         'uptime_secs': int((datetime.now(timezone.utc) - _BOOT_AT).total_seconds()),
     }
 
-    # 1) launchd 五個 job —— launchctl list 一 call 攞晒（pid\tstatus\tlabel）
+    # 1) launchd 各個 job —— launchctl list 一 call 攞晒（pid\tstatus\tlabel）
     rows = {}
     try:
         listing = subprocess.check_output(['launchctl', 'list'], text=True, timeout=5)
