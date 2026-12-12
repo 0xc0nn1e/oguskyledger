@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pymysql.cursors import SSDictCursor
 
 from db import connect, dict_cursor, column_set
+from vrs_routes import normalise_callsign
 
 PASS_GAP_MINUTES = 20
 # 平時對近三日，停機超過三日就由最後一筆 pass 接住補。
@@ -77,6 +78,15 @@ cur.execute(
 )
 snapshot_map = {(r['icao'], r['flight']): (r['from_airport'], r['to_airport'])
                 for r in cur.fetchall()}
+
+# VRS 航線（callsign_routes，`manage.py import_vrs_routes` 每日更新）優先過 FR24 snapshot：
+# FR24 snapshot 2026-05 之後冇再更新，而且約四成配錯 callsign（方向倒轉）。
+# 表未建（未 migrate）就當冇，照用 snapshot。
+vrs_map = {}
+cur.execute("SHOW TABLES LIKE 'callsign_routes'")
+if cur.fetchone():
+    cur.execute('SELECT callsign, from_airport, to_airport FROM callsign_routes')
+    vrs_map = {r['callsign']: (r['from_airport'], r['to_airport']) for r in cur.fetchall()}
 
 # 串流讀取，停機後補多日都唔使將所有 raw 放入記憶體。
 raw_cursor = conn.cursor(SSDictCursor)
@@ -155,9 +165,12 @@ for p in passes:
     if p['last_seen'] < W:
         continue
     p['pass_date'] = datetime.fromisoformat(p['first_seen']).astimezone(JST).strftime('%Y-%m-%d')
-    # per-pass from/to：用 (icao, flight) 喺 snapshot map 揾返。冇 callsign 就唔填，唔好亂用 registry 嘅最新一條。
+    # per-pass from/to：callsign 喺 VRS 有合理航線就用 VRS，冇先用 (icao, flight) 嘅 FR24 snapshot。
+    # 冇 callsign 就唔填，唔好亂用 registry 嘅最新一條。
     key = (p['icao'], p['first_seen'])
-    p['from_airport'], p['to_airport'] = snapshot_map.get((p['icao'], p['flight']), (None, None))
+    p['from_airport'], p['to_airport'] = (
+        vrs_map.get(normalise_callsign(p['flight']))
+        or snapshot_map.get((p['icao'], p['flight']), (None, None)))
     values = tuple(p[col] for col in columns)
     previous = existing.pop(key, None)
     if previous is None:
@@ -182,4 +195,4 @@ conn.commit()
 conn.close()
 print(json.dumps({'passes_built': built, 'inserted': len(inserts), 'updated': len(updates),
                   'removed': len(obsolete), 'from': W, 'window_days': REBUILD_DAYS,
-                  'gap_minutes': PASS_GAP_MINUTES}, ensure_ascii=False))
+                  'gap_minutes': PASS_GAP_MINUTES, 'vrs_routes': len(vrs_map)}, ensure_ascii=False))

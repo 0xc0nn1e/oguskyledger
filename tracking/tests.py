@@ -746,6 +746,71 @@ class ArchiveAlertTests(SimpleTestCase):
             self.assertIsNone(healthcheck_alert._archive_check(self.NOW))
 
 
+class VrsRoutesTests(SimpleTestCase):
+    """`src/vrs_routes.py` —— callsign 正規化、揀最近接收機嗰段、顯示名。座標全部係假。"""
+
+    AIRPORTS = {
+        'AAAA': {'iata': 'AAA', 'location': 'Alpha', 'name': 'Alpha Intl', 'lat': 0.0, 'lon': 0.0},
+        'BBBB': {'iata': 'BBB', 'location': 'Beta', 'name': 'Beta Intl', 'lat': 0.0, 'lon': 10.0},
+        'CCCC': {'iata': '', 'location': '', 'name': 'Gamma Field', 'lat': 10.0, 'lon': 10.0},
+    }
+    RX = (1.0, 5.0)   # AAAA-BBBB 中間對上 1 度：離嗰段約 111 km，離 BBBB-CCCC 約 556 km
+
+    def setUp(self):
+        self.vr = _src_module('vrs_routes')
+
+    def test_callsign_正規化(self):
+        for raw, expected in (('JAL123 ', 'JAL123'), ('ana0012', 'ANA12'), ('HKE0858', 'HKE858'),
+                              ('BAW12AB', 'BAW12AB'), ('7C1101', '7C1101'), ('JAL000', 'JAL0'),
+                              ('', None), (None, None), ('12345', None), ('JAL12345', None)):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.vr.normalise_callsign(raw), expected)
+
+    def test_航段距離_最近點喺航段外就用端點(self):
+        self.assertAlmostEqual(self.vr.leg_distance_km((0, 0), (0, 10), self.RX), 111.2, delta=1)
+        self.assertAlmostEqual(self.vr.leg_distance_km((0, 0), (0, 10), (0, 20)), 1111.9, delta=2)
+
+    def test_多段航線揀最近接收機嗰段(self):
+        leg = self.vr.nearest_leg(['AAAA', 'BBBB', 'CCCC'], self.AIRPORTS, self.RX)
+        self.assertEqual(leg[:2], ('AAAA', 'BBBB'))
+        self.assertIsNone(self.vr.nearest_leg(['AAAA', 'ZZZZ'], self.AIRPORTS, self.RX))
+
+    def test_城市名用_FR24_寫法_冇_IATA_就用_ICAO(self):
+        names = self.vr.city_names({'Alphaville (AAA)': 3, 'Alpha City (AAA)': 1, '—': 5})
+        self.assertEqual(names, {'AAA': 'Alphaville'})
+        self.assertEqual(self.vr.airport_label('AAAA', self.AIRPORTS, names), 'Alphaville (AAA)')
+        self.assertEqual(self.vr.airport_label('BBBB', self.AIRPORTS, names), 'Beta (BBB)')
+        self.assertEqual(self.vr.airport_label('CCCC', self.AIRPORTS, names), 'Gamma Field (CCCC)')
+        long = {'DDDD': {'iata': 'DDD', 'location': 'X' * 100, 'name': '', 'lat': 0, 'lon': 0}}
+        label = self.vr.airport_label('DDDD', long, {})
+        self.assertLessEqual(len(label), self.vr.LABEL_MAX)
+        self.assertTrue(label.endswith(' (DDD)'))
+
+    def test_只留接收機附近嘅航線(self):
+        routes = {'TST1': ['AAAA', 'BBBB', 'CCCC'], 'TST2': ['CCCC', 'BBBB'], 'TST3': ['AAAA', 'ZZZZ']}
+        rows = self.vr.build_routes(routes, self.AIRPORTS, self.RX, {}, max_km=400)
+        self.assertEqual([r['callsign'] for r in rows], ['TST1'])
+        self.assertEqual((rows[0]['from_airport'], rows[0]['to_airport']), ('Alpha (AAA)', 'Beta (BBB)'))
+        self.assertEqual(rows[0]['airport_codes'], 'AAAA-BBBB-CCCC')
+
+    def test_讀_CSV_正規化_callsign_重複用第一個(self):
+        with tempfile.TemporaryDirectory() as d:
+            routes = Path(d, 'routes', 'schema-01', 'J')
+            routes.mkdir(parents=True)
+            (routes / 'JAL.csv').write_text(
+                '﻿Callsign,Code,Number,AirlineCode,AirportCodes\n'
+                'JAL0123,JAL,0123,JAL,AAAA-BBBB\nJAL123,JAL,123,JAL,BBBB-AAAA\nJAL9,JAL,9,JAL,AAAA\n',
+                encoding='utf-8')
+            airports = Path(d, 'airports', 'schema-01', 'A')
+            airports.mkdir(parents=True)
+            (airports / 'A.csv').write_text(
+                '﻿Code,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\n'
+                'AAAA,Alpha Intl,AAAA,AAA,Alpha,XX,0.0,0.0,10\nBAD1,No Coords,BAD1,,,XX,,,0\n',
+                encoding='utf-8')
+            self.assertEqual(self.vr.load_routes(d), {'JAL123': ['AAAA', 'BBBB']})   # 單一機場嗰條唔要
+            self.assertEqual(set(self.vr.load_airports(d)), {'AAAA'})
+
+
 class FeedFilterTests(SimpleTestCase):
     """`src/feed_filters.py` —— ingest 寫入前嘅三條規則（凍結 feed、過期機、glitch 數值）。"""
 

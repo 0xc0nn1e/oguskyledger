@@ -307,8 +307,9 @@ def query_stats():
 
         top_types = top10('aircraft_type')
         top_ops = top10('operator', from_passes=True)
-        top_from = top10('from_airport')
-        top_to = top10('to_airport')
+        # 出發地／目的地用每程航線（pass），唔用 registry 嗰條（架機最後一次 FR24 查到，按機身唔按班次）
+        top_from = top10('from_airport', from_passes=True)
+        top_to = top10('to_airport', from_passes=True)
 
         # ICAO TOP 10 (7 日 + 全 DB) — 同樣 SQL pattern
         def top_icao(where_clause, params):
@@ -1103,6 +1104,29 @@ def raw_retention_floor_day():
         return None
 
 
+def _pass_route_sql(p):
+    """每程航線 aggregate：同一架機一日有幾程，就揀最後一程有起訖嘅 pass，回 `last_seen|from|to`。
+
+    pass 嘅 from/to 由 build_passes 填（VRS 優先、FR24 snapshot 後備）。CONCAT 頭一節係
+    last_seen（全表 UTC ISO，字串大細同時序一致），所以 MAX 就係最後嗰程；冇就係 NULL。
+    """
+    return (f"MAX(CASE WHEN COALESCE(TRIM({p}.from_airport), '') <> '' "
+            f"AND COALESCE(TRIM({p}.to_airport), '') <> '' "
+            f"THEN CONCAT({p}.last_seen, '|', TRIM({p}.from_airport), '|', TRIM({p}.to_airport)) END)")
+
+
+def _route_columns(route):
+    """/details 嘅 from_airport / to_airport 兩欄：有每程航線就用，冇先用 registry。
+
+    registry 嘅 from/to 係架機最後一次 FR24 查到嗰程（2026-05 之後冇再更新），只當後備。
+    起訖一齊揀，唔會一邊用 pass 一邊用 registry。
+    """
+    return (f"CASE WHEN {route} IS NULL THEN COALESCE(MAX(NULLIF(TRIM(c.from_airport), '')), '') "
+            f"ELSE SUBSTRING_INDEX(SUBSTRING_INDEX({route}, '|', 2), '|', -1) END AS from_airport, "
+            f"CASE WHEN {route} IS NULL THEN COALESCE(MAX(NULLIF(TRIM(c.to_airport), '')), '') "
+            f"ELSE SUBSTRING_INDEX({route}, '|', -1) END AS to_airport")
+
+
 def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
                             operator_filter='', type_filter='', from_filter='',
                             to_filter='', category_filter='', mil_filter=''):
@@ -1122,8 +1146,9 @@ def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
       1-2 架會喺 D 日表度見到 D±1 嘅時間戳，但時間戳連日期一齊顯示，睇得出係
       跨咗夜，好過砌個假數。
     - 呢啲日子冇 raw，所以撳入去嘅 track / 航跡係空（前端會標「冇航跡」）。
-    - operator / country / from / to 優先用 registry cache（同 raw 版一致），
+    - operator / country 優先用 registry cache（同 raw 版一致），
       registry 冇先用 pass 當時記低嘅值 —— 舊 pass 個 registry entry 可能已經冇。
+    - from / to 同 raw 版一樣用每程航線（`_route_columns()`），冇先用 registry。
     全部 filter 都行 HAVING：呢度啲欄位係 aggregate alias，擺 WHERE 會 SQL error。
     """
     order_by = ALLOWED_SORTS.get(sort_key, ALLOWED_SORTS['last_seen'])
@@ -1170,10 +1195,7 @@ def _query_rows_from_passes(day_str, sort_key='last_seen', country_filter='',
                            MAX(NULLIF(TRIM(p.country), '')), '') AS country,
                   COALESCE(MAX(NULLIF(TRIM(c.operator), '')),
                            MAX(NULLIF(TRIM(p.operator), '')), '') AS operator,
-                  COALESCE(MAX(NULLIF(TRIM(c.from_airport), '')),
-                           MAX(NULLIF(TRIM(p.from_airport), '')), '') AS from_airport,
-                  COALESCE(MAX(NULLIF(TRIM(c.to_airport), '')),
-                           MAX(NULLIF(TRIM(p.to_airport), '')), '') AS to_airport,
+                  {_route_columns(_pass_route_sql('p'))},
                   MIN(p.first_seen) AS first_seen,
                   MAX(p.last_seen) AS last_seen,
                   MIN(p.min_alt_baro) AS min_alt_baro,
@@ -1226,13 +1248,12 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
     order_by = ALLOWED_SORTS.get(sort_key, ALLOWED_SORTS['last_seen'])
     start_utc, end_utc = jst_day_utc_bounds(day_str)
     conditions = ['s.seen_at >= %s', 's.seen_at < %s']
-    params = [start_utc, end_utc]
+    # 頭兩個 param 俾 FROM 入面揀每程航線嘅 subquery（同 pass 版一樣用重疊判斷），跟住先到 WHERE
+    params = [start_utc, end_utc, start_utc, end_utc]
     for col, val in [
         ('country', country_filter),
         ('operator', operator_filter),
         ('aircraft_type', type_filter),
-        ('from_airport', from_filter),
-        ('to_airport', to_filter),
     ]:
         if val:
             conditions.append(f"COALESCE(NULLIF(TRIM(c.{col}), ''), '-') = %s")
@@ -1245,18 +1266,23 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
         conditions.append('NOT ' + sql_military_condition('s.icao'))
     where_clause = ' AND '.join(conditions)
 
-    # category 係 aggregate（MAX(...)）出嚟嘅 alias，唔可以放 WHERE，要用 HAVING。
+    # category 同 from / to 係 aggregate 出嚟嘅 alias，唔可以放 WHERE，要用 HAVING。
     # 'unknown' = NOT IN 全部認得嘅 code（咁 A0 / '' / D* 唔使逐個列）。
-    having_clause = ''
+    having = []
+    for alias, val in [('from_airport', from_filter), ('to_airport', to_filter)]:
+        if val:
+            having.append(f"COALESCE(NULLIF({alias}, ''), '-') = %s")
+            params.append(val)
     if category_filter in CATEGORY_GROUPS:
         if category_filter == 'unknown':
             known = list(_CATEGORY_CODE_TO_GROUP)
-            having_clause = f"HAVING category NOT IN ({', '.join(['%s'] * len(known))})"
+            having.append(f"category NOT IN ({', '.join(['%s'] * len(known))})")
             params.extend(known)
         else:
             codes = CATEGORY_GROUPS[category_filter]
-            having_clause = f"HAVING category IN ({', '.join(['%s'] * len(codes))})"
+            having.append(f"category IN ({', '.join(['%s'] * len(codes))})")
             params.extend(codes)
+    having_clause = ('HAVING ' + ' AND '.join(having)) if having else ''
 
     with connection.cursor() as cur:
         cur.execute(
@@ -1268,8 +1294,7 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
                   COALESCE(MAX(NULLIF(TRIM(c.country), '')), '') AS country,
                   COALESCE(MAX(NULLIF(TRIM(c.operator), '')), '') AS operator,
                   COALESCE(MAX(NULLIF(TRIM(c.aircraft_type), '')), '') AS aircraft_type,
-                  COALESCE(MAX(NULLIF(TRIM(c.from_airport), '')), '') AS from_airport,
-                  COALESCE(MAX(NULLIF(TRIM(c.to_airport), '')), '') AS to_airport,
+                  {_route_columns('MAX(pr.route)')},
                   MIN(s.seen_at) AS first_seen,
                   MAX(s.seen_at) AS last_seen,
                   MIN(CASE WHEN s.alt_baro IS NOT NULL THEN s.alt_baro END) AS min_alt_baro,
@@ -1277,6 +1302,12 @@ def query_rows(day_str, sort_key='last_seen', country_filter='', operator_filter
                   COUNT(*) AS samples
                 FROM sightings_raw s
                 LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
+                LEFT JOIN (
+                  SELECT pp.icao, {_pass_route_sql('pp')} AS route
+                  FROM aircraft_passes pp
+                  WHERE pp.last_seen >= %s AND pp.first_seen < %s
+                  GROUP BY pp.icao
+                ) pr ON pr.icao = s.icao
                 WHERE {where_clause}
                 GROUP BY s.icao
                 {having_clause}

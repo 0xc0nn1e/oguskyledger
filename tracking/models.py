@@ -92,3 +92,23 @@ class RouteSnapshot(models.Model):
 
     def __str__(self):
         return f'{self.icao}/{self.flight} {self.from_airport}>{self.to_airport}'
+
+
+class CallsignRoute(models.Model):
+    """`callsign_routes`：callsign → 航線，由 VRS standing-data 每日重建（`import_vrs_routes`）。
+
+    `build_passes` 用佢填 pass 嘅 from/to（優先過 FR24 snapshot）。只存離接收機 400 km
+    內嘅航線；多段航線揀最近接收機嗰段。詳情睇 `src/vrs_routes.py`。
+    """
+
+    callsign = models.CharField(max_length=16, primary_key=True)  # 正規化，例如 JAL123
+    airport_codes = models.CharField(max_length=128)              # VRS 原文，例如 RJTT-RJFF-RKSI
+    from_airport = models.CharField(max_length=64)                # 「城市 (IATA)」，同 FR24 一樣
+    to_airport = models.CharField(max_length=64)
+    distance_km = models.FloatField()                             # 接收機到嗰段航線嘅最短距離
+
+    class Meta:
+        db_table = 'callsign_routes'
+
+    def __str__(self):
+        return f'{self.callsign} {self.from_airport}>{self.to_airport}'

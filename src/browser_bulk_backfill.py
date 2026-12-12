@@ -24,6 +24,11 @@ URL = f'{_parts.scheme}://{_parts.netloc}/?icao={{}}'
 
 JST = timezone(timedelta(hours=9))
 
+# FR24「Live」嗰程只會係架機而家飛緊嗰程。最後一次收到佢嘅 callsign 已經超過呢個時間，
+# 佢可能已經飛緊下一程，將 FR24 嘅 from/to 配落舊 callsign 就會配錯（2026-12 用航跡驗證過，
+# 舊 snapshot 約四成方向倒轉），所以唔記 snapshot。
+SNAPSHOT_MAX_AGE = timedelta(minutes=10)
+
 # launchd 會將 stdout 收落 django-backfill.log。逐架機明細已經寫入 LOG，
 # 所以 stdout 只出每輪頭尾；喺 terminal 手動跑就照舊全部顯示。
 STDOUT_EVENTS = {'start', 'done', 'abort_consecutive_errors'}
@@ -298,19 +303,25 @@ with sync_playwright() as p:
                      'tar1090-browser-bulk', now_iso, operator, fr24_id, from_airport, to_airport)
                 )
 
-                # 如果有 from/to + ADS-B callsign，記低一條 (icao, flight) → route snapshot
+                # 如果有 from/to + ADS-B callsign，記低一條 (icao, flight) → route snapshot。
+                # 淨係 SNAPSHOT_MAX_AGE 內仲收到嗰個 callsign 先記：咁 FR24 Live 嗰程先肯定係我哋見到嗰程。
                 if (from_airport or to_airport):
                     cur.execute(
-                        "SELECT flight FROM sightings_raw WHERE icao = %s AND COALESCE(flight, '') <> '' ORDER BY seen_at DESC LIMIT 1",
+                        "SELECT flight, seen_at FROM sightings_raw WHERE icao = %s AND COALESCE(flight, '') <> '' ORDER BY seen_at DESC LIMIT 1",
                         (hex,),
                     )
                     snap_cs_row = cur.fetchone()
                     snap_callsign = (snap_cs_row[0] or '').strip() if snap_cs_row else ''
-                    if snap_callsign:
+                    snap_age = (datetime.now(timezone.utc) - datetime.fromisoformat(snap_cs_row[1])
+                                if snap_callsign else None)
+                    if snap_callsign and snap_age <= SNAPSHOT_MAX_AGE:
                         cur.execute(
                             "INSERT INTO aircraft_route_snapshots (icao, flight, from_airport, to_airport, observed_at) VALUES (%s, %s, %s, %s, %s)",
                             (hex, snap_callsign, from_airport, to_airport, now_iso),
                         )
+                    elif snap_callsign:
+                        log_line({'event': 'route_snapshot_skipped_stale', 'icao': hex,
+                                  'flight': snap_callsign, 'age_minutes': int(snap_age.total_seconds() // 60)})
 
                 if push_secret and push_rules and reg and from_airport and to_airport:
                     # Push 條件：最近一條 sightings_raw 嘅 callsign 中咗某條 enabled rule 嘅前綴

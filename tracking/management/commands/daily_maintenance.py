@@ -1,9 +1,9 @@
-"""manage.py daily_maintenance — data/ log rotation + MySQL 備份。
+"""manage.py daily_maintenance — data/ log rotation + MySQL 備份 + VRS 航線更新。
 
-launchd `com.connie.plane-history.maintenance` 每日 04:30 跑一次。兩樣各自獨立：
-rotation 失敗照做備份，任何一樣失敗 command 都回非 0（launchd last exit code 睇得到）。
+launchd `com.connie.plane-history.maintenance` 每日 04:30 跑一次。三樣各自獨立：
+一樣失敗照做其餘，任何一樣失敗 command 都回非 0（launchd last exit code 睇得到）。
 `backup.dir` 未設定就印 `backup_skipped` 跳過，唔當失敗。輸出 JSON lines，詳情睇
-tracking/services/maintenance.py。
+tracking/services/maintenance.py 同 tracking/services/route_import.py。
 """
 
 import json
@@ -11,15 +11,17 @@ from datetime import datetime, timezone
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError
 
-from tracking.services import maintenance
+from tracking.services import maintenance, route_import
 
 
 class Command(BaseCommand):
-    help = '每日維護：data/ log rotation，同埋 MySQL 備份去 backup.dir（未設定就跳過）。'
+    help = ('每日維護：data/ log rotation、MySQL 備份去 backup.dir（未設定就跳過）、'
+            '由 VRS standing-data 更新 callsign_routes。')
 
     def add_arguments(self, parser):
-        parser.add_argument('--only', choices=('rotate', 'backup'), help='淨係做其中一樣')
+        parser.add_argument('--only', choices=('rotate', 'backup', 'vrs'), help='淨係做其中一樣')
 
     def handle(self, *args, only=None, **opts):
         errors = []
@@ -38,6 +40,14 @@ class Command(BaseCommand):
             except maintenance.BackupError as e:
                 self._emit('backup_failed', {'error': str(e)})
                 errors.append(f'備份：{e}')
+        if only in (None, 'vrs'):
+            # build_passes 只重算最近 3 日，所以每日更新唔會改到舊 pass：舊 pass 保留當時嘅航線
+            try:
+                result, _ = route_import.import_routes()
+                self._emit('vrs_routes', result)
+            except (route_import.RouteImportError, DatabaseError) as e:
+                self._emit('vrs_routes_failed', {'error': str(e)})
+                errors.append(f'VRS 航線：{e}')
         if errors:
             raise CommandError('；'.join(errors))
 

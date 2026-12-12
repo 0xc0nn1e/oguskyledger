@@ -120,7 +120,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | `/api/stats` + `/api/discover` の永続 snapshot を事前計算 | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ | 毎日 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ + VRS 航路更新 | 毎日 04:30 |
 
 `ingest_pipeline` 内の sequence：
 
@@ -153,10 +153,11 @@ done
 - `manage.py backfill_reg_browser`：browser ベースの REG backfill（quick source）
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill、`registration / country / aircraft_type / operator` 欠けの ICAO を掃いて DB に書き戻し、補完後 HKE / Hong Kong Express かつ callsign ブロードキャスト済みなら `HKE confirm` push（1 日 1 回）
 - `manage.py enrich_operator`：flight prefix で operator / operator_country を補完（browser / FR24 が補った operator を空値で上書きしない）
-- `manage.py build_passes`：20 分 gap で passes 集計；同時に `aircraft_route_snapshots` で per-pass FROM / TO を復元
+- `manage.py build_passes`：20 分 gap で passes 集計；同時に `callsign_routes`（VRS）と `aircraft_route_snapshots`（FR24）で per-pass FROM / TO を復元
 - `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。`backup.dir` 設定時はバックアップが古くなっていないかも確認。raw アーカイブが 1 日以上遅れた場合も alert
 - `manage.py refresh_stats_cache`：`/api/stats` と `/api/discover` の永続 JSON snapshot をバックグラウンドで事前計算し、`data/stats-cache.json` へアトミックに書き込み（計算失敗時は旧ファイルを保持）
-- `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）。`--only rotate` / `--only backup` で片方だけ実行
+- `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）、最後に VRS から `callsign_routes` を更新。`--only rotate` / `--only backup` / `--only vrs` でどれか一つだけ実行
+- `manage.py import_vrs_routes`：[VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）を `data/vrs-standing-data/` に sparse clone／更新し、`callsign_routes` を再構築：受信機から 400 km 以内を通る航路だけを残し、複数区間の航路は受信機に一番近い区間を選び、空港名は「都市 (IATA)」（都市名は FR24 の旧データの表記に合わせる）。`--backfill-passes` で VRS に航路がある過去の pass を VRS に置き換え（元の値は先に `data/route-backfill-*.jsonl.gz` へ書き出す）、`--no-fetch` はネットに出ない、`--dry-run` は件数を数えるだけ
 
 過渡期：management command はすべて thin wrapper（`tracking/services/runner.py` → `subprocess.run`）で、中身は旧 `src/*.py` の logic を実行。第二期で `tracking/services/` + `enrichment/services/` に import 方式へ徐々に refactor 予定。
 
@@ -212,7 +213,7 @@ JSON API：
 
 - `samples` = 当日同一 ICAO が `sightings_raw` に出現した row 数
 - `passes` = 20 分 gap で集計した通過回数
-- `aircraft_route_snapshots` table：`browser_bulk_backfill` ごとに FR24 から from/to + その時の ADS-B ブロードキャスト callsign を `(icao, flight, from, to, observed_at)` として記録。`build_passes` 再構築時に `(icao, flight)` ごとの最新 snapshot を `aircraft_passes.from_airport / to_airport` に埋め、全 pass が registry の最新一件を共有するのではなく per-pass route を実現
+- 航路：`aircraft_passes.from_airport / to_airport` は便ごとの航路。`build_passes` はまず callsign で `callsign_routes`（VRS standing-data、`daily_maintenance` が毎日更新）を引き、無ければ `aircraft_route_snapshots` を使う：`browser_bulk_backfill` は FR24 の from/to を取得し、その機体の callsign を 10 分以内に受信していた場合だけ `(icao, flight, from, to, observed_at)` を記録（以前の snapshot にはこの条件が無く、約 4 割が別の callsign と組み合わさっていた）。`build_passes` は直近 3 日しか再計算しないので、VRS の更新で過去の pass は変わらない。`/details` と `/stats` の出発地／目的地は便ごとの航路（1 日に複数便あれば最後の便）を使い、無ければ registry（機体について FR24 で最後に見えた航路）
 - Raw retention：`sightings_raw` は 30 日だけ保持（`src/prune_raw.py`、pipeline 最終 step）、`aircraft_passes` は永久保存。よって map track / profile chart は 30 日まで遡れるが、`/details` や統計は古い日付でも表示可（retention floor より古い日は passes から row を組み立て）。floor は `MIN(sightings_raw.seen_at)` から求めるので、raw table が空（未 ingest / 直後に全削除）なら floor 無し = fallback も無し
 - Raw アーカイブ：`src/archive_raw.py` が終わった UTC 日ごとに raw を `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` に書き出す（1 行 1 row、`raw_json` は object、1 日約 1 MB）。永久保存でオフライン分析用。`prune_raw.py` は未保存の日を削除しないので、アーカイブが壊れても raw が MySQL に溜まるだけ。未保存の日数は `python3 src/healthcheck.py` で確認
 - `/api/live` は module-level dict cache（process-local、restart で即クリア、Redis 不要）

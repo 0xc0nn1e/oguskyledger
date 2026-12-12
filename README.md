@@ -119,7 +119,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | 預先計算 `/api/stats` + `/api/discover` 持久快照 | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 | 每日 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 + VRS 航線更新 | 每日 04:30 |
 
 `ingest_pipeline` 入面 sequence：
 
@@ -152,10 +152,11 @@ done
 - `manage.py backfill_reg_browser`：browser-based REG backfill（quick source）
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）
 - `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country（唔會用空值覆蓋 browser / FR24 補回嘅 operator）
-- `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `aircraft_route_snapshots` 揾返 per-pass FROM / TO
+- `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `callsign_routes`（VRS）同 `aircraft_route_snapshots`（FR24）揾返 per-pass FROM / TO
 - `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死；`backup.dir` 有填就順手睇備份有冇過期；raw 存檔落後超過 1 日都會推
 - `manage.py refresh_stats_cache`：背景預先計算 `/api/stats` 同 `/api/discover` 嘅持久 JSON 快照，原子寫入 `data/stats-cache.json`（計唔到就保留舊檔）
-- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」）。`--only rotate` / `--only backup` 淨係做其中一樣
+- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」），最後由 VRS 更新 `callsign_routes`。`--only rotate` / `--only backup` / `--only vrs` 淨係做其中一樣
+- `manage.py import_vrs_routes`：sparse clone／更新 [VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）去 `data/vrs-standing-data/`，重建 `callsign_routes`：只留經過接收機 400 km 內嘅航線，多段航線揀最近接收機嗰段，名用「城市 (IATA)」（城市名跟 FR24 舊資料嘅寫法）。`--backfill-passes` 將 VRS 有航線嘅舊 pass 改用 VRS（改之前原值寫入 `data/route-backfill-*.jsonl.gz`），`--no-fetch` 唔上網，`--dry-run` 淨係數
 
 過渡期：management command 全部 thin wrapper（`tracking/services/runner.py` → `subprocess.run`），裡面跑舊 `src/*.py` 嘅 logic。第二期可以慢慢 refactor 入 `tracking/services/` + `enrichment/services/` 做 import 模式。
 
@@ -211,7 +212,7 @@ JSON API：
 
 - `samples` = 今日同一 ICAO 在 `sightings_raw` 入面出現嘅 row 數
 - `passes` = 以 20 分鐘 gap 聚合後嘅經過次數
-- `aircraft_route_snapshots` 表：每次 `browser_bulk_backfill` 由 FR24 攞到 from/to + 當時 ADS-B 廣播 callsign，記低一條 `(icao, flight, from, to, observed_at)`。`build_passes` 重建時揾返每組 `(icao, flight)` 最新 snapshot 填返入 `aircraft_passes.from_airport / to_airport`，達到 per-pass route 而唔係全部 pass 共用 registry 嘅最新一條
+- 航線：`aircraft_passes.from_airport / to_airport` 係每程航線。`build_passes` 先用 callsign 喺 `callsign_routes`（VRS standing-data，`daily_maintenance` 每日更新）揾，冇先用 `aircraft_route_snapshots`：每次 `browser_bulk_backfill` 由 FR24 攞到 from/to，而 10 分鐘內仲收到嗰架機嘅 callsign，先記低一條 `(icao, flight, from, to, observed_at)`（舊 snapshot 冇呢個限制，約四成配錯 callsign）。`build_passes` 只重算最近 3 日，所以 VRS 更新唔會改到舊 pass。`/details` 同 `/stats` 嘅出發地／目的地用每程航線（一日幾程就用最後一程），冇先用 registry（架機最後一次 FR24 查到嗰程）
 - Raw retention：`sightings_raw` 只留 30 日（`src/prune_raw.py`，pipeline 最後一步），`aircraft_passes` 永久留。所以 map track / profile chart 只回溯得 30 日，但 `/details` 同統計嘅舊日子照樣有（老過 retention floor 嘅日子由 passes 砌 row）。個 floor 係 `MIN(sightings_raw.seen_at)` 度出，所以 raw 表空嘅話（未 ingest 過 / 啱啱清空）就冇 floor、亦唔會 fallback
 - Raw 存檔：`src/archive_raw.py` 將每個已完結嘅 UTC 日 raw 寫成 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每行一條 row，`raw_json` 係 object，每日約 1 MB），永久留，俾離線分析用。`prune_raw.py` 唔會刪未存檔嘅日子，存檔壞咗 raw 只會喺 MySQL 積，`python3 src/healthcheck.py` 會顯示未存檔日數
 - `/api/live` 用 module-level dict cache（process-local，restart 即清，無需 Redis）

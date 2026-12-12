@@ -119,7 +119,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup | daily 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup + VRS route update | daily 04:30 |
 
 The sequence inside `ingest_pipeline`:
 
@@ -152,10 +152,11 @@ Rules:
 - `manage.py backfill_reg_browser`: browser-based REG backfill (quick source)
 - `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day)
 - `manage.py enrich_operator`: fills operator / operator_country by flight prefix (won't overwrite a browser/FR24-filled operator with a blank)
-- `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `aircraft_route_snapshots`
+- `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `callsign_routes` (VRS) and `aircraft_route_snapshots` (FR24)
 - `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090; when `backup.dir` is set it also checks that backups are not stale; it also alerts when the raw archive falls more than a day behind
 - `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run)
-- `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below). `--only rotate` / `--only backup` runs just one of them
+- `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below), and finally refreshes `callsign_routes` from VRS. `--only rotate` / `--only backup` / `--only vrs` runs just one of them
+- `manage.py import_vrs_routes`: sparse-clones / updates [VRS standing-data](https://github.com/vradarserver/standing-data) (CC0) into `data/vrs-standing-data/` and rebuilds `callsign_routes`: it keeps only routes passing within 400 km of the receiver, picks the leg nearest the receiver for multi-leg routes, and names airports as "City (IATA)" (city names follow the old FR24 data). `--backfill-passes` switches old passes to the VRS route where VRS has one (original values are written to `data/route-backfill-*.jsonl.gz` first), `--no-fetch` stays offline, `--dry-run` only counts
 
 Transitional: the management commands are all thin wrappers (`tracking/services/runner.py` → `subprocess.run`) running the old `src/*.py` logic. A second phase will gradually refactor that into `tracking/services/` + `enrichment/services/` as imports.
 
@@ -211,7 +212,7 @@ JSON API:
 
 - `samples` = the number of rows the same ICAO produced in `sightings_raw` today
 - `passes` = pass count after aggregating on a 20-minute gap
-- `aircraft_route_snapshots` table: each `browser_bulk_backfill` records a `(icao, flight, from, to, observed_at)` from the FR24 from/to plus the ADS-B callsign broadcast at the time. On rebuild, `build_passes` finds the latest snapshot per `(icao, flight)` and fills `aircraft_passes.from_airport / to_airport`, giving per-pass routes instead of every pass sharing the registry's latest one
+- Routes: `aircraft_passes.from_airport / to_airport` hold the route of each flight. `build_passes` first looks the callsign up in `callsign_routes` (VRS standing-data, refreshed daily by `daily_maintenance`) and only then falls back to `aircraft_route_snapshots`: `browser_bulk_backfill` records a `(icao, flight, from, to, observed_at)` from the FR24 from/to only when that aircraft's callsign was still being received within the last 10 minutes (older snapshots had no such check, and about 40% paired the route with the wrong callsign). `build_passes` only recomputes the last 3 days, so VRS updates never touch old passes. The origin / destination on `/details` and `/stats` use these per-flight routes (the last flight of the day when there are several), falling back to the registry (the route FR24 last showed for the airframe)
 - Raw retention: `sightings_raw` keeps only 30 days (`src/prune_raw.py`, the pipeline's last step) while `aircraft_passes` is kept forever. So map tracks / profile charts reach back 30 days, but `/details` and the stats still cover older days (days past the retention floor are rebuilt from passes). The floor comes from `MIN(sightings_raw.seen_at)`, so an empty raw table (nothing ingested yet / just purged) means no floor and therefore no fallback
 - Raw archive: `src/archive_raw.py` writes each finished UTC day of raw rows to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (one row per line, `raw_json` as an object, about 1 MB a day), kept forever for offline analysis. `prune_raw.py` never deletes a day that has not been archived, so a broken archive only lets raw rows pile up in MySQL; `python3 src/healthcheck.py` shows how many days are waiting
 - `/api/live` uses a module-level dict cache (process-local, cleared on restart, no Redis needed)
