@@ -146,7 +146,7 @@ Rules:
 
 ## Key management commands
 
-- `manage.py ingest`: fetches tar1090 `aircraft.json` into `sightings_raw`, and pushes to `push.connie.hk` when a callsign matches a broadcast rule (HKE/UO) and the registry already has the enriched registration
+- `manage.py ingest`: fetches tar1090 `aircraft.json` into `sightings_raw`, and pushes to `push.connie.hk` when a callsign matches a broadcast rule (HKE/UO) and the registry already has the enriched registration. Checks before writing (`src/feed_filters.py`): if the `now` in `aircraft.json` is more than 120 seconds off the local clock (a frozen receiver JSON), nothing is written that round and it exits 1; aircraft with no message for over 60 seconds are skipped; altitude and speed outside a plausible range (speed > 800 kt) are stored as NULL, while `raw_json` keeps the original values
 - `manage.py ingest_pipeline`: the 7-step sequence (listed above) + the helicopter-cluster push
 - `manage.py enrich_registry`: prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`: browser-based REG backfill (quick source)

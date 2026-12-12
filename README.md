@@ -146,7 +146,7 @@ done
 
 ## 主要 management command
 
-- `manage.py ingest`：抓 tar1090 `aircraft.json` 寫入 `sightings_raw`，並在 callsign HKE/UO 廣播 + registry 已 enrich registration 時送 push 通知到 `push.connie.hk`
+- `manage.py ingest`：抓 tar1090 `aircraft.json` 寫入 `sightings_raw`，並在 callsign HKE/UO 廣播 + registry 已 enrich registration 時送 push 通知到 `push.connie.hk`。寫入前檢查（`src/feed_filters.py`）：`aircraft.json` 嘅 `now` 同本機差超過 120 秒（接收機 JSON 凍結）就成輪唔寫入、exit 1；超過 60 秒冇訊息嘅機唔寫；高度、速度超出合理範圍（速度 > 800 kt）存 NULL，`raw_json` 照存原值
 - `manage.py ingest_pipeline`：7 step sequence（上面 list）+ 直升機群集 push
 - `manage.py enrich_registry`：prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`：browser-based REG backfill（quick source）

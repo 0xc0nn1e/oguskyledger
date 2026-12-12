@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from db import connect
+from feed_filters import check_feed_fresh, clean_alt_baro, clean_gs, is_recent
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
                         log_push, match_rule, push_label, rules_need_registry)
@@ -38,13 +39,17 @@ def jst_today_utc_range():
 
 def ingest_once():
     payload = fetch_aircraft()
-    now = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.now(timezone.utc)
+    # 接收機 JSON 凍結咗（試過幾個鐘）就成輪唔寫入：main() 印 ERROR、exit 1，同接收機死咗一樣
+    check_feed_fresh(payload, now_dt.timestamp())
+    now = now_dt.isoformat()
     aircraft = payload.get('aircraft', [])
 
     conn = connect()
     cur = conn.cursor()
 
     inserted = 0
+    skipped_stale = 0
 
     # Push：callsign 中咗 push_rules 入面任何一條 enabled rule 嘅前綴 + 已 enrich reg 才送
     # （今日 JST 第一次）。Rule 由 /push-rules/ 頁設定，唔再寫死 HKE/UO。
@@ -60,17 +65,17 @@ def ingest_once():
         icao = (a.get('hex') or '').strip().lower()
         if not icao:
             continue
+        # 超過一分鐘冇收到訊息：已經飛走、仲留喺 JSON 嘅機，唔寫入亦唔 push
+        if not is_recent(a):
+            skipped_stale += 1
+            continue
 
         flight = (a.get('flight') or '').strip() or None
         category = a.get('category')
-        alt_baro = a.get('alt_baro')
-        if isinstance(alt_baro, str):  # tar1090 sends "ground" for landed aircraft
-            alt_baro = None
-        # ADS-B alt_baro 偶有 corrupt 讀數（試過 101,500 ft）；超出物理合理範圍當 glitch
-        # 丟棄，唔好污染 max/peak 統計。raw_json 照存原值。上限 60,000 ft 保留到真高空
-        # 無人機（FORTE10 Global Hawk ~52,000 ft）。
-        if alt_baro is not None and not (-2000 <= alt_baro <= 60000):
-            alt_baro = None
+        # 高度（落地係 "ground"）同速度超出物理合理範圍當 glitch 存 NULL，唔好污染
+        # max / peak 統計；raw_json 照存原值。範圍睇 feed_filters.py。
+        alt_baro = clean_alt_baro(a.get('alt_baro'))
+        gs = clean_gs(a.get('gs'))
 
         if push_secret and push_rules:
             # Push 條件：match 中咗某條 enabled rule，而且已 enrich registration（避免 push hex）。
@@ -189,7 +194,7 @@ def ingest_once():
                 category,
                 alt_baro,
                 a.get('alt_geom'),
-                a.get('gs'),
+                gs,
                 a.get('track'),
                 a.get('lat'),
                 a.get('lon'),
@@ -207,7 +212,8 @@ def ingest_once():
         'receiver': RECEIVER_NAME,
         'source': SOURCE_NAME,
         'fetched_aircraft': len(aircraft),
-        'inserted_rows': inserted
+        'inserted_rows': inserted,
+        'skipped_stale': skipped_stale,
     }, ensure_ascii=False))
 
 

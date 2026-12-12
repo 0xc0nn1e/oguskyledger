@@ -63,6 +63,15 @@ class Tar1090ProbeTests(SimpleTestCase):
                 ):
                     self.assertEqual(healthcheck_alert._probe_tar1090()[0], expected)
 
+    def test_JSON_讀到但凍結咗係_stale(self):
+        import time
+        frozen = json.dumps({'now': time.time() - 9 * 3600, 'aircraft': []}).encode()
+        with self.settings(PLANE_HISTORY={'source': {'aircraft_json_url': 'http://receiver.test'}}), \
+                mock.patch('urllib.request.urlopen', return_value=BytesIO(frozen)):
+            status, detail = healthcheck_alert._probe_tar1090()
+        self.assertEqual(status, 'stale')
+        self.assertIn('過期', detail)
+
 
 class CategoryGroupTests(SimpleTestCase):
     """`queries.category_group()` —— /details 個 CAT filter 靠佢分組。"""
@@ -111,23 +120,24 @@ class JstDayBoundsTests(SimpleTestCase):
     """`queries.jst_day_utc_bounds()` —— JST 日 [00:00,24:00) 換做 UTC ISO 範圍。"""
 
     def test_一般日子(self):
+        # 帶 6 位微秒：utf8mb4_unicode_ci 將 . 排喺 + 前面，冇微秒嘅話每日第一秒嘅 row 會跌出去
         self.assertEqual(
             queries.jst_day_utc_bounds('2026-08-14'),
-            ('2026-08-13T15:00:00+00:00', '2026-08-14T15:00:00+00:00'),
+            ('2026-08-13T15:00:00.000000+00:00', '2026-08-14T15:00:00.000000+00:00'),
         )
 
     def test_跨月(self):
         start, end = queries.jst_day_utc_bounds('2026-09-01')
-        self.assertEqual(start, '2026-08-31T15:00:00+00:00')
-        self.assertEqual(end, '2026-09-01T15:00:00+00:00')
+        self.assertEqual(start, '2026-08-31T15:00:00.000000+00:00')
+        self.assertEqual(end, '2026-09-01T15:00:00.000000+00:00')
 
     def test_跨年(self):
         start, _ = queries.jst_day_utc_bounds('2027-01-01')
-        self.assertEqual(start, '2026-12-31T15:00:00+00:00')
+        self.assertEqual(start, '2026-12-31T15:00:00.000000+00:00')
 
     def test_閏年_2_月_29(self):
         start, _ = queries.jst_day_utc_bounds('2028-03-01')
-        self.assertEqual(start, '2028-02-29T15:00:00+00:00')
+        self.assertEqual(start, '2028-02-29T15:00:00.000000+00:00')
 
     def test_範圍剛好_24_小時且首尾相接(self):
         # 連續兩日嘅 end / start 一定要一樣，否則 /details 會漏 row 或者重覆計。
@@ -704,3 +714,77 @@ class BackupAlertTests(SimpleTestCase):
             command._flag_alert(state, 'backup', '備份目錄唔見咗', self.NOW + 27 * 3600, 24)
             self.assertEqual(send.call_count, 3)          # 好返之後再出事 = 新事故，即刻 push
         self.assertEqual(send.call_args.args, ('ALERT · 備份目錄唔見咗',))
+
+
+class FeedFilterTests(SimpleTestCase):
+    """`src/feed_filters.py` —— ingest 寫入前嘅三條規則（凍結 feed、過期機、glitch 數值）。"""
+
+    def setUp(self):
+        self.ff = _src_module('feed_filters')
+
+    def test_now_同本機差超過_120_秒就成輪唔寫(self):
+        now = 1_765_500_000.0
+        self.ff.check_feed_fresh({'now': now - 5}, now)
+        self.ff.check_feed_fresh({'aircraft': []}, now)          # 冇 now：舊版 tar1090，照寫
+        for payload in ({'now': now - 9 * 3600}, {'now': now + 600}, {'now': 'abc'}):
+            with self.subTest(payload=payload), self.assertRaises(self.ff.StaleFeedError):
+                self.ff.check_feed_fresh(payload, now)
+
+    def test_seen_超過_60_秒唔寫入(self):
+        self.assertTrue(self.ff.is_recent({'seen': 12.5}))
+        self.assertTrue(self.ff.is_recent({}))
+        self.assertTrue(self.ff.is_recent({'seen': 60}))
+        self.assertFalse(self.ff.is_recent({'seen': 60.1}))
+
+    def test_glitch_數值存_NULL(self):
+        self.assertEqual(self.ff.clean_gs(694.1), 694.1)
+        self.assertEqual(self.ff.clean_gs(0), 0)
+        for bad in (1328.6, -1, None, 'ground', True):
+            with self.subTest(gs=bad):
+                self.assertIsNone(self.ff.clean_gs(bad))
+        self.assertEqual(self.ff.clean_alt_baro(52000), 52000)
+        for bad in (101500, -3000, 'ground', None):
+            with self.subTest(alt=bad):
+                self.assertIsNone(self.ff.clean_alt_baro(bad))
+
+
+class PhantomPassRuleTests(SimpleTestCase):
+    """`scripts/fix_feed_glitches.phantom_clusters()` —— 決定刪邊啲 pass，認錯就會刪咗真 pass。"""
+
+    @staticmethod
+    def _fix_module():
+        import importlib.util
+        path = Path(__file__).resolve().parent.parent / 'scripts' / 'fix_feed_glitches.py'
+        spec = importlib.util.spec_from_file_location('fix_feed_glitches', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)   # 淨係 import，唔會連 DB
+        return module
+
+    @staticmethod
+    def _pass(start, end):
+        return {'first_seen': f'2026-05-28T{start}:00.000000+00:00',
+                'last_seen': f'2026-05-28T{end}:00.000000+00:00'}
+
+    def test_成批同時開始又同時完結先當幽靈(self):
+        fix = self._fix_module()
+        frozen = [self._pass('08:56', '17:56'), self._pass('08:57', '17:56'), self._pass('08:55', '17:57')]
+        real = [self._pass('00:07', '03:55'), self._pass('09:36', '12:30')]
+        self.assertEqual([len(g) for g in fix.phantom_clusters(frozen + real)], [3])
+
+    def test_唔夠三個或者唔同時開始都唔當(self):
+        fix = self._fix_module()
+        two = [self._pass('08:56', '17:56'), self._pass('08:56', '17:56')]
+        staggered = [self._pass('08:00', '17:56'), self._pass('10:30', '17:57'), self._pass('12:00', '17:58')]
+        self.assertEqual(fix.phantom_clusters(two), [])
+        self.assertEqual(fix.phantom_clusters(staggered), [])
+
+    def test_單獨凍結_pass_要喺天上而且高度速度完全冇變(self):
+        fix = self._fix_module()
+        frozen = {'min_alt_baro': 35100.0, 'max_alt_baro': 35100.0, 'min_gs': 349.9, 'max_gs': 349.9}
+        self.assertTrue(fix.frozen_copy(frozen))
+        for change in ({'max_alt_baro': 35125.0},                       # 高度有變：真機
+                       {'max_gs': 350.1},                               # 速度有變：真機
+                       {'min_alt_baro': None, 'max_alt_baro': None},   # 冇高度（落地 / 冇報）
+                       {'min_gs': 0.0, 'max_gs': 0.0}):                 # 停喺地面嘅固定發射器
+            with self.subTest(change=change):
+                self.assertFalse(fix.frozen_copy({**frozen, **change}))

@@ -56,8 +56,9 @@ def jst_today_utc_range():
     now_jst = datetime.now(JST)
     start_jst = now_jst.replace(hour=0, minute=0, second=0, microsecond=0)
     end_jst = start_jst + timedelta(days=1)
-    return (start_jst.astimezone(timezone.utc).isoformat(),
-            end_jst.astimezone(timezone.utc).isoformat())
+    # 帶微秒：冇微秒嘅界線會令嗰日第一秒嘅 row 跌出範圍（睇 raw_archive.iso_bound()）
+    return (start_jst.astimezone(timezone.utc).isoformat(timespec='microseconds'),
+            end_jst.astimezone(timezone.utc).isoformat(timespec='microseconds'))
 
 
 conn = connect()

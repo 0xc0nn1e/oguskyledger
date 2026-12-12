@@ -2,7 +2,7 @@
 
 Diagnose 兩條 path：
   1. MySQL 連到 → SQL `SELECT 1` 正常
-  2. tar1090 source URL 通 → HTTP 200 + JSON parse 到
+  2. tar1090 source URL 通 → HTTP 200 + JSON parse 到 + 入面個 now 唔過期
 
 另外獨立監察（各有自己 dedup）：
   - 原始觀測繼續更新，但 pass 落後超過一小時
@@ -32,6 +32,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection
 
+from src.feed_filters import StaleFeedError, check_feed_fresh
 from tracking.services import maintenance
 
 
@@ -151,20 +152,28 @@ def _scan_worker_timeouts(state):
 
 
 def _probe_tar1090():
-    """Fetch tar1090 source URL；回 (status, detail_or_None)。"""
+    """Fetch tar1090 source URL；回 (status, detail_or_None)。
+
+    JSON 讀到但入面個 now 過期（接收機 JSON 凍結）回 stale：ingest 會成輪唔寫入，
+    feed 一樣會停，要同「完全連唔到」分開講。
+    """
     url = (settings.PLANE_HISTORY.get('source') or {}).get('aircraft_json_url')
     if not url:
         return 'config-missing', 'no aircraft_json_url 喺 config.json'
     try:
         with urllib.request.urlopen(url, timeout=8) as resp:
-            json.load(resp)
-        return 'ok', None
+            payload = json.load(resp)
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         return 'bad-json', str(e)[:80]
     except urllib.error.HTTPError as e:
         return str(e.code), e.reason
     except Exception as e:
         return 'unreachable', str(e)[:80]
+    try:
+        check_feed_fresh(payload, time.time())
+    except StaleFeedError as e:
+        return 'stale', str(e)[:80]
+    return 'ok', None
 
 
 def _backup_problem(now_t):

@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from django.conf import settings
 from django.db import connection
 
+from src.feed_filters import MAX_GS_KT
 from src.jst_dates import JST, jst_day_utc_bounds
 from tracking.services.military import sql_military_condition
 
@@ -389,9 +390,11 @@ def query_stats():
         starts = [last_complete_hour - timedelta(hours=23 - i) for i in range(24)]
         window_start = starts[0].astimezone(timezone.utc)
         window_end = cur_hour.astimezone(timezone.utc)
+        # 界線帶微秒：冇嘅話每個鐘第一秒開始嘅 pass 會計落前一個鐘（睇 raw_archive.iso_bound()）
         cur.execute(
             'SELECT first_seen FROM aircraft_passes WHERE first_seen >= %s AND first_seen < %s',
-            [window_start.isoformat(), window_end.isoformat()],
+            [window_start.isoformat(timespec='microseconds'),
+             window_end.isoformat(timespec='microseconds')],
         )
         counts = dict.fromkeys(starts, 0)
         for r in _dict_cursor(cur):
@@ -448,11 +451,12 @@ def query_stats():
         route_top = [{'from': r['f'], 'to': r['t'], 'count': r['cnt']} for r in _dict_cursor(cur)]
 
         # ===== 紀錄榜 / 之最（全 DB）=====
-        # 最快：全 DB 最高 groundspeed
+        # 最快：全 DB 最高 groundspeed（超過 MAX_GS_KT 係接收機 glitch，唔計）
         cur.execute(
             """SELECT max_gs AS gs, flight, icao FROM aircraft_passes
-               WHERE max_gs IS NOT NULL
-               ORDER BY max_gs DESC LIMIT 1"""
+               WHERE max_gs IS NOT NULL AND max_gs <= %s
+               ORDER BY max_gs DESC LIMIT 1""",
+            [MAX_GS_KT],
         )
         row = _dict_one(cur)
         rec_fastest = {'gs': row['gs'], 'flight': row['flight'], 'icao': row['icao']} if row else None
@@ -700,8 +704,9 @@ def query_discover():
         cur.execute(
             """SELECT LEAST(FLOOR(max_gs/50), 11) AS bucket, COUNT(*) AS cnt
                FROM aircraft_passes
-               WHERE max_gs IS NOT NULL
-               GROUP BY bucket ORDER BY bucket"""
+               WHERE max_gs IS NOT NULL AND max_gs <= %s
+               GROUP BY bucket ORDER BY bucket""",
+            [MAX_GS_KT],
         )
         raw_spd = {int(r['bucket']): int(r['cnt']) for r in _dict_cursor(cur) if r['bucket'] is not None}
         speed_dist = []
@@ -719,9 +724,10 @@ def query_discover():
                       MAX(p.max_gs) AS gs
                FROM aircraft_passes p
                LEFT JOIN aircraft_registry_cache c ON c.icao = p.icao
-               WHERE p.max_gs IS NOT NULL
+               WHERE p.max_gs IS NOT NULL AND p.max_gs <= %s
                GROUP BY p.icao, reg, type, operator
-               ORDER BY gs DESC, p.icao ASC LIMIT 10"""
+               ORDER BY gs DESC, p.icao ASC LIMIT 10""",
+            [MAX_GS_KT],
         )
         fastest_icao = [
             {'icao': r['icao'], 'reg': r['reg'], 'type': r['type'],

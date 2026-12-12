@@ -147,7 +147,7 @@ done
 
 ## 主要 management command
 
-- `manage.py ingest`：tar1090 `aircraft.json` を取得して `sightings_raw` に書き込み、callsign HKE/UO ブロードキャスト + registry が registration を enrich 済みのとき `push.connie.hk` へ push 通知
+- `manage.py ingest`：tar1090 `aircraft.json` を取得して `sightings_raw` に書き込み、callsign HKE/UO ブロードキャスト + registry が registration を enrich 済みのとき `push.connie.hk` へ push 通知。書き込み前のチェック（`src/feed_filters.py`）：`aircraft.json` の `now` がローカル時刻と 120 秒以上ずれていれば（受信機 JSON の凍結）その回は書き込まず exit 1、60 秒以上メッセージの無い機体は書かない、高度・速度が妥当な範囲外（速度 > 800 kt）なら NULL で保存し、`raw_json` は元の値のまま
 - `manage.py ingest_pipeline`：7 step sequence（上記リスト）+ ヘリ集結 push
 - `manage.py enrich_registry`：prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`：browser ベースの REG backfill（quick source）
