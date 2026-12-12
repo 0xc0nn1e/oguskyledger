@@ -9,7 +9,8 @@ Step：
 3. backfill_reg_browser.py   — quick browser reg backfill（容錯，rc 非零繼續）
 4. enrich_operator.py        — operator by flight prefix
 5. build_passes.py           — 20 min gap aggregate
-6. prune_raw.py              — retention，清舊 sightings_raw（容錯）
+6. archive_raw.py            — 已完結嘅 UTC 日 raw 存檔做 gzip JSONL（容錯）
+7. prune_raw.py              — retention，清舊 sightings_raw（容錯；唔會刪未存檔嘅日子）
 
 跑完再做直升機群集事故 alert push（query_live 即時快照 → detect → cooldown dedup → push）。
 """
@@ -32,6 +33,7 @@ PIPELINE = [
     ('backfill_reg_browser.py', None, 180, True),          # 容錯
     ('enrich_operator.py', None, 60, False),
     ('build_passes.py', None, 120, False),
+    ('archive_raw.py', None, 120, True),                   # 容錯：存檔失敗唔 stop pipeline，prune 會自己避開未存檔嘅日子
     ('prune_raw.py', None, 60, True),                      # 容錯：retention，prune 舊 sightings_raw，失敗唔 stop pipeline
 ]
 

@@ -10,7 +10,7 @@ SimpleTestCase 嘅話，`manage.py test` **完全唔會 create test database** �
 """
 
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from unittest import mock
@@ -327,3 +327,146 @@ class PushLabelTests(SimpleTestCase):
         push_label = self._push_label()
         self.assertEqual(push_label(None, None), '')
         self.assertEqual(push_label('', ''), '')
+
+
+def _src_module(name):
+    """import `src/` 入面嘅舊 stdlib module（同 PushLabelTests 一樣加 sys.path）。"""
+    import importlib
+    import sys
+    src = str(Path(__file__).resolve().parent.parent / 'src')
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    return importlib.import_module(name)
+
+
+class RawArchiveTests(SimpleTestCase):
+    """`src/raw_archive.py`：raw 每日存檔同 prune 保護。
+
+    最緊要守住一樣嘢：未存檔嘅 raw 唔可以俾 `prune_raw.py` 刪走。
+    """
+
+    def setUp(self):
+        self.ra = _src_module('raw_archive')
+
+    @staticmethod
+    def _utc(*args):
+        return datetime(*args, tzinfo=timezone.utc)
+
+    def test_日子未過寬限期唔匯出(self):
+        from datetime import date
+        oldest = '2026-12-09T05:00:00.123456+00:00'
+        early = self._utc(2026, 12, 12, 0, 9)
+        self.assertEqual(self.ra.days_to_export(oldest, set(), early),
+                         [date(2026, 12, 9), date(2026, 12, 10)])
+        late = self._utc(2026, 12, 12, 0, 10)
+        self.assertEqual(self.ra.days_to_export(oldest, set(), late)[-1], date(2026, 12, 11))
+
+    def test_有檔嘅日子跳過_最舊半截日照樣匯出(self):
+        from datetime import date
+        oldest = '2026-12-09T05:00:00.123456+00:00'
+        now = self._utc(2026, 12, 12, 3, 0)
+        self.assertEqual(self.ra.days_to_export(oldest, {date(2026, 12, 10)}, now),
+                         [date(2026, 12, 9), date(2026, 12, 11)])
+
+    def test_冇_raw_就乜都唔做(self):
+        now = self._utc(2026, 12, 12, 3, 0)
+        retention = self._utc(2026, 11, 12, 3, 0)
+        self.assertEqual(self.ra.days_to_export(None, set(), now), [])
+        self.assertEqual(self.ra.prune_cutoff(retention, None, set(), now), (retention, None))
+
+    def test_全部存咗檔就照保留期刪(self):
+        from datetime import date, timedelta
+        now = self._utc(2026, 12, 12, 3, 0)
+        retention = now - timedelta(days=30)
+        oldest = '2026-11-12T01:00:00.000001+00:00'
+        archived = {date(2026, 11, 12) + timedelta(days=i) for i in range(30)}  # 11-12 至 12-11
+        cutoff, floor = self.ra.prune_cutoff(retention, oldest, archived, now)
+        self.assertEqual(cutoff, retention)
+        self.assertEqual(floor, self._utc(2026, 12, 12))
+
+    def test_未存檔嘅日子唔會俾_prune_刪(self):
+        from datetime import date, timedelta
+        now = self._utc(2026, 12, 12, 3, 0)
+        retention = now - timedelta(days=30)
+        oldest = '2026-11-11T20:00:00.000001+00:00'
+        # 最舊嗰日未存檔：cutoff 停喺嗰日 00:00，一行都唔刪
+        archived = {date(2026, 11, 12) + timedelta(days=i) for i in range(30)}
+        cutoff, _ = self.ra.prune_cutoff(retention, oldest, archived, now)
+        self.assertEqual(cutoff, self._utc(2026, 11, 11))
+        self.assertLess(cutoff.isoformat(), oldest)
+        # 中間漏咗 11-12：就算保留期叫刪到今日，cutoff 都唔可以越過 11-12 00:00
+        archived = {date(2026, 11, 11)} | {date(2026, 11, 13) + timedelta(days=i) for i in range(29)}
+        cutoff, floor = self.ra.prune_cutoff(now, oldest, archived, now)
+        self.assertEqual(floor, self._utc(2026, 11, 12))
+        self.assertEqual(cutoff, floor)
+
+    def test_日界一定帶微秒_同_seen_at_同一個形狀(self):
+        # utf8mb4_unicode_ci 將 `.` 排喺 `+` 前面：冇微秒嘅界線會令每日第一秒嘅 row 跌落前一日
+        from datetime import date
+        lo, hi = self.ra.day_bounds(date(2026, 11, 12))
+        self.assertEqual(lo, '2026-11-12T00:00:00.000000+00:00')
+        self.assertEqual(hi, '2026-11-13T00:00:00.000000+00:00')
+        self.assertEqual(len(lo), len('2026-11-12T00:00:00.348311+00:00'))
+        jst = timezone(timedelta(hours=9))
+        self.assertEqual(self.ra.iso_bound(datetime(2026, 11, 12, 9, 0, tzinfo=jst)), lo)
+
+    @staticmethod
+    def _row(i, raw='{"hex": "abc123", "gs": 429.9, "note": "日本"}'):
+        return (i, f'2026-12-01T00:00:0{i}.000001+00:00', 'rx', 'src', 'abc123', 'TST123 ', None,
+                38000.0, None, 429.9, 234.28, 12.3, 123.4, raw)
+
+    def test_行數唔啱唔會留低檔(self):
+        from datetime import date
+        with tempfile.TemporaryDirectory() as d:
+            rows = [self._row(i) for i in range(3)]
+            with self.assertRaises(RuntimeError):
+                self.ra.write_day_file(date(2026, 12, 1), iter(rows), expected=4, archive_dir=d)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_存檔讀得返原本內容_唔覆寫舊檔(self):
+        import gzip
+        import json
+        from datetime import date
+        day = date(2026, 12, 1)
+        rows = [self._row(0), self._row(1, raw='not json')]
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.ra.write_day_file(day, rows, expected=2, archive_dir=d), 2)
+            with gzip.open(self.ra.archive_path(day, d), 'rt', encoding='utf-8') as f:
+                recs = [json.loads(line) for line in f]
+            self.assertEqual(recs[0]['raw_json'], {'hex': 'abc123', 'gs': 429.9, 'note': '日本'})
+            self.assertEqual(recs[0]['alt_baro'], 38000.0)
+            self.assertIsNone(recs[0]['category'])
+            self.assertEqual(recs[1]['raw_json'], 'not json')  # 壞 JSON 照原字串留低
+            self.assertEqual(self.ra.archived_days(d), {day})
+            with self.assertRaises(FileExistsError):
+                self.ra.write_day_file(day, rows, archive_dir=d)
+
+    def test_備份_SQL_拆返原本嘅值(self):
+        import json
+        from pymysql.converters import escape_item
+        raw = json.dumps({'hex': 'abc123', 'note': "a,b) (c\\d 'q' \"dq\"\n日本", 'gs': 429.9},
+                         ensure_ascii=False)
+        values = (1001, '2026-10-03T11:24:51.741436+00:00', 'rx', 'src', 'abc123', 'TST123 ',
+                  None, 38000.0, None, -1.5, 234.28, 12.345678, 123.456789, raw)
+        cols = self.ra.COLUMNS
+        # 用 PyMySQL 自己嘅 escape 砌 INSERT，同 12 月 1 日備份嘅寫法一樣（float 會變 38000.0e0）
+        line = ('INSERT INTO sightings_raw (' + ','.join(f'`{c}`' for c in cols) + ') VALUES ('
+                + ','.join(escape_item(v, 'utf8mb4') for v in values) + ');\n')
+        self.assertIn('38000.0e0', line)
+        got_cols, got = self.ra.parse_dump_line(line)
+        self.assertEqual(got_cols, cols)
+        self.assertEqual(tuple(got), values)
+
+    def test_唔啱格式嘅_SQL_唔會靜靜雞拆錯(self):
+        self.assertIsNone(self.ra.parse_dump_line('CREATE TABLE `sightings_raw` (\n'))
+        with self.assertRaises(ValueError):
+            self.ra.parse_sql_values("1,'a'),(2,'b'")  # 多行 VALUES
+        with self.assertRaises(ValueError):
+            self.ra.parse_sql_values("1 'a'")
+
+
+class PipelineOrderTests(SimpleTestCase):
+    def test_存檔一定行喺_prune_之前(self):
+        from tracking.management.commands import ingest_pipeline
+        names = [step[0] for step in ingest_pipeline.PIPELINE]
+        self.assertLess(names.index('archive_raw.py'), names.index('prune_raw.py'))

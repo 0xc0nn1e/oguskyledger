@@ -115,7 +115,7 @@ done
 | Plist | What | Schedule |
 |---|---|---|
 | `.web` | gunicorn `:8765` (`0.0.0.0` bind, reachable on LAN) | KeepAlive |
-| `.ingest` | `manage.py ingest_pipeline`, 6-step sequential | StartInterval=60 |
+| `.ingest` | `manage.py ingest_pipeline`, 7-step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots | StartInterval=3600 |
@@ -127,9 +127,10 @@ The sequence inside `ingest_pipeline`:
 3. `manage.py backfill_reg_browser` (fault-tolerant, continues on non-zero rc)
 4. `manage.py enrich_operator`
 5. `manage.py build_passes`
-6. `src/prune_raw.py` (fault-tolerant, continues on non-zero rc): drops `sightings_raw` older than 30 days
+6. `src/archive_raw.py` (fault-tolerant, continues on non-zero rc): archives each finished UTC day of `sightings_raw` to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (at most 3 days per run)
+7. `src/prune_raw.py` (fault-tolerant, continues on non-zero rc): drops `sightings_raw` older than 30 days, but never a day that has not been archived
 
-After the 6 steps it also runs the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push), independently of the steps above.
+After the 7 steps it also runs the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push), independently of the steps above.
 
 `browser_bulk_backfill.py` fills:
 - `registration`
@@ -145,7 +146,7 @@ Rules:
 ## Key management commands
 
 - `manage.py ingest`: fetches tar1090 `aircraft.json` into `sightings_raw`, and pushes to `push.connie.hk` when a callsign matches a broadcast rule (HKE/UO) and the registry already has the enriched registration
-- `manage.py ingest_pipeline`: the 6-step sequence (listed above) + the helicopter-cluster push
+- `manage.py ingest_pipeline`: the 7-step sequence (listed above) + the helicopter-cluster push
 - `manage.py enrich_registry`: prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`: browser-based REG backfill (quick source)
 - `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day)
@@ -191,6 +192,7 @@ JSON API:
 - `passes` = pass count after aggregating on a 20-minute gap
 - `aircraft_route_snapshots` table: each `browser_bulk_backfill` records a `(icao, flight, from, to, observed_at)` from the FR24 from/to plus the ADS-B callsign broadcast at the time. On rebuild, `build_passes` finds the latest snapshot per `(icao, flight)` and fills `aircraft_passes.from_airport / to_airport`, giving per-pass routes instead of every pass sharing the registry's latest one
 - Raw retention: `sightings_raw` keeps only 30 days (`src/prune_raw.py`, the pipeline's last step) while `aircraft_passes` is kept forever. So map tracks / profile charts reach back 30 days, but `/details` and the stats still cover older days (days past the retention floor are rebuilt from passes). The floor comes from `MIN(sightings_raw.seen_at)`, so an empty raw table (nothing ingested yet / just purged) means no floor and therefore no fallback
+- Raw archive: `src/archive_raw.py` writes each finished UTC day of raw rows to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (one row per line, `raw_json` as an object, about 1 MB a day), kept forever for offline analysis. `prune_raw.py` never deletes a day that has not been archived, so a broken archive only lets raw rows pile up in MySQL; `python3 src/healthcheck.py` shows how many days are waiting
 - `/api/live` uses a module-level dict cache (process-local, cleared on restart, no Redis needed)
 - `/api/stats` + `/api/discover` use a file-backed snapshot (`data/stats-cache.json`): gunicorn checks the mtime before reloading it, and writes go through `os.replace()`, so a half-written JSON is never read
 - REG bulk backfill depends on Python `playwright` + `chromium` (installed inside the venv)

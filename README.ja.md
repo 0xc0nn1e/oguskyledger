@@ -116,7 +116,7 @@ done
 | Plist | 内容 | Schedule |
 |---|---|---|
 | `.web` | gunicorn `:8765`（`0.0.0.0` bind、LAN から到達可） | KeepAlive |
-| `.ingest` | `manage.py ingest_pipeline` 6 step sequential | StartInterval=60 |
+| `.ingest` | `manage.py ingest_pipeline` 7 step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | `/api/stats` + `/api/discover` の永続 snapshot を事前計算 | StartInterval=3600 |
@@ -128,9 +128,10 @@ done
 3. `manage.py backfill_reg_browser`（耐障害、rc 非ゼロでも継続）
 4. `manage.py enrich_operator`
 5. `manage.py build_passes`
-6. `src/prune_raw.py`（耐障害、rc 非ゼロでも継続）：30 日より古い `sightings_raw` を削除
+6. `src/archive_raw.py`（耐障害、rc 非ゼロでも継続）：終わった UTC 日の `sightings_raw` を `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` に保存（1 回最大 3 日）
+7. `src/prune_raw.py`（耐障害、rc 非ゼロでも継続）：30 日より古い `sightings_raw` を削除。ただし未保存の日は削除しない
 
-6 step の後にヘリ集結 alert（`query_live` のリアルタイム snapshot → detect → cooldown dedup → push）を実行。上の step とは独立。
+7 step の後にヘリ集結 alert（`query_live` のリアルタイム snapshot → detect → cooldown dedup → push）を実行。上の step とは独立。
 
 `browser_bulk_backfill.py` が補完：
 - `registration`
@@ -146,7 +147,7 @@ done
 ## 主要 management command
 
 - `manage.py ingest`：tar1090 `aircraft.json` を取得して `sightings_raw` に書き込み、callsign HKE/UO ブロードキャスト + registry が registration を enrich 済みのとき `push.connie.hk` へ push 通知
-- `manage.py ingest_pipeline`：6 step sequence（上記リスト）+ ヘリ集結 push
+- `manage.py ingest_pipeline`：7 step sequence（上記リスト）+ ヘリ集結 push
 - `manage.py enrich_registry`：prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`：browser ベースの REG backfill（quick source）
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill、`registration / country / aircraft_type / operator` 欠けの ICAO を掃いて DB に書き戻し、補完後 HKE / Hong Kong Express かつ callsign ブロードキャスト済みなら `HKE confirm` push（1 日 1 回）
@@ -192,6 +193,7 @@ JSON API：
 - `passes` = 20 分 gap で集計した通過回数
 - `aircraft_route_snapshots` table：`browser_bulk_backfill` ごとに FR24 から from/to + その時の ADS-B ブロードキャスト callsign を `(icao, flight, from, to, observed_at)` として記録。`build_passes` 再構築時に `(icao, flight)` ごとの最新 snapshot を `aircraft_passes.from_airport / to_airport` に埋め、全 pass が registry の最新一件を共有するのではなく per-pass route を実現
 - Raw retention：`sightings_raw` は 30 日だけ保持（`src/prune_raw.py`、pipeline 最終 step）、`aircraft_passes` は永久保存。よって map track / profile chart は 30 日まで遡れるが、`/details` や統計は古い日付でも表示可（retention floor より古い日は passes から row を組み立て）。floor は `MIN(sightings_raw.seen_at)` から求めるので、raw table が空（未 ingest / 直後に全削除）なら floor 無し = fallback も無し
+- Raw アーカイブ：`src/archive_raw.py` が終わった UTC 日ごとに raw を `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` に書き出す（1 行 1 row、`raw_json` は object、1 日約 1 MB）。永久保存でオフライン分析用。`prune_raw.py` は未保存の日を削除しないので、アーカイブが壊れても raw が MySQL に溜まるだけ。未保存の日数は `python3 src/healthcheck.py` で確認
 - `/api/live` は module-level dict cache（process-local、restart で即クリア、Redis 不要）
 - `/api/stats` + `/api/discover` は file-backed snapshot（`data/stats-cache.json`）。gunicorn は読む前に mtime で reload 要否を判定、書き込みは `os.replace()` でアトミック置換なので書きかけ JSON を読むことはない
 - REG bulk backfill は Python `playwright` + `chromium` に依存（venv に install 済み）

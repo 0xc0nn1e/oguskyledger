@@ -74,6 +74,21 @@ try:
 except Exception as e:
     print(f'db: ERROR {e}')
 
+# raw 存檔（src/raw_archive.py）：prune 唔會刪未存檔嘅日子，所以未存檔日數一路升
+# = 存檔壞咗，raw 會喺 MySQL 積。UTC 每日 00:10 前尋日未出係正常，所以 1 日都當 OK。
+try:
+    from raw_archive import archive_status, oldest_seen_at
+    conn = connect()
+    try:
+        st = archive_status(oldest_seen_at(conn), datetime.now(timezone.utc))
+    finally:
+        conn.close()
+    tag = 'OK' if st['pending'] <= 1 else '警告'
+    print(f"raw 存檔: {tag} {st['files']} 日（{st['bytes'] / 1048576:.1f} MiB，"
+          f"{st['first'] or '-'} 至 {st['latest'] or '-'} UTC），未存檔 {st['pending']} 日")
+except Exception as e:
+    print(f'raw 存檔: ERROR {e}')
+
 # django-web.log 係 gunicorn stdout，設計上長期 0 byte，唔擺入嚟以免似 false alarm；
 # web 嘅實際 log 係 access / error。五個 job 嘅 *.err（launchd StandardErrorPath）
 # 全部要睇——management command 起唔到身 / traceback 係落呢度，唔係 *.log

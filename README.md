@@ -115,7 +115,7 @@ done
 | Plist | 內容 | Schedule |
 |---|---|---|
 | `.web` | gunicorn `:8765`（`0.0.0.0` bind，LAN 可達） | KeepAlive |
-| `.ingest` | `manage.py ingest_pipeline` 6 step sequential | StartInterval=60 |
+| `.ingest` | `manage.py ingest_pipeline` 7 step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | 預先計算 `/api/stats` + `/api/discover` 持久快照 | StartInterval=3600 |
@@ -127,9 +127,10 @@ done
 3. `manage.py backfill_reg_browser`（容錯，rc 非零繼續）
 4. `manage.py enrich_operator`
 5. `manage.py build_passes`
-6. `src/prune_raw.py`（容錯，rc 非零繼續）：清 30 日前嘅 `sightings_raw`
+6. `src/archive_raw.py`（容錯，rc 非零繼續）：將已完結嘅 UTC 日 `sightings_raw` 存檔做 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每輪最多 3 日）
+7. `src/prune_raw.py`（容錯，rc 非零繼續）：清 30 日前嘅 `sightings_raw`，但唔會刪未存檔嘅日子
 
-跑完 6 步之後仲會做一次直升機群集 alert（`query_live` 即時快照 → detect → cooldown dedup → push），獨立於上面 step。
+跑完 7 步之後仲會做一次直升機群集 alert（`query_live` 即時快照 → detect → cooldown dedup → push），獨立於上面 step。
 
 `browser_bulk_backfill.py` 會補：
 - `registration`
@@ -145,7 +146,7 @@ done
 ## 主要 management command
 
 - `manage.py ingest`：抓 tar1090 `aircraft.json` 寫入 `sightings_raw`，並在 callsign HKE/UO 廣播 + registry 已 enrich registration 時送 push 通知到 `push.connie.hk`
-- `manage.py ingest_pipeline`：6 step sequence（上面 list）+ 直升機群集 push
+- `manage.py ingest_pipeline`：7 step sequence（上面 list）+ 直升機群集 push
 - `manage.py enrich_registry`：prefix/country fallback enrichment
 - `manage.py backfill_reg_browser`：browser-based REG backfill（quick source）
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）
@@ -191,6 +192,7 @@ JSON API：
 - `passes` = 以 20 分鐘 gap 聚合後嘅經過次數
 - `aircraft_route_snapshots` 表：每次 `browser_bulk_backfill` 由 FR24 攞到 from/to + 當時 ADS-B 廣播 callsign，記低一條 `(icao, flight, from, to, observed_at)`。`build_passes` 重建時揾返每組 `(icao, flight)` 最新 snapshot 填返入 `aircraft_passes.from_airport / to_airport`，達到 per-pass route 而唔係全部 pass 共用 registry 嘅最新一條
 - Raw retention：`sightings_raw` 只留 30 日（`src/prune_raw.py`，pipeline 最後一步），`aircraft_passes` 永久留。所以 map track / profile chart 只回溯得 30 日，但 `/details` 同統計嘅舊日子照樣有（老過 retention floor 嘅日子由 passes 砌 row）。個 floor 係 `MIN(sightings_raw.seen_at)` 度出，所以 raw 表空嘅話（未 ingest 過 / 啱啱清空）就冇 floor、亦唔會 fallback
+- Raw 存檔：`src/archive_raw.py` 將每個已完結嘅 UTC 日 raw 寫成 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每行一條 row，`raw_json` 係 object，每日約 1 MB），永久留，俾離線分析用。`prune_raw.py` 唔會刪未存檔嘅日子，存檔壞咗 raw 只會喺 MySQL 積，`python3 src/healthcheck.py` 會顯示未存檔日數
 - `/api/live` 用 module-level dict cache（process-local，restart 即清，無需 Redis）
 - `/api/stats` + `/api/discover` 用 file-backed 快照（`data/stats-cache.json`），gunicorn 讀之前用 mtime 判斷要唔要 reload，寫入用 `os.replace()` 原子取代，唔會讀到寫一半嘅 JSON
 - REG bulk backfill 依賴 Python `playwright` + `chromium`（venv 入面裝晒）
