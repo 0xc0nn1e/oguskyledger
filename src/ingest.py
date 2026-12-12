@@ -9,7 +9,7 @@ from db import connect
 from feed_filters import check_feed_fresh, clean_alt_baro, clean_gs, is_recent
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
-                        log_push, match_rule, push_label, rules_need_registry)
+                        log_push, matched_rule, push_message, rules_need_registry)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((BASE_DIR / 'src' / 'config.json').read_text())
@@ -78,14 +78,15 @@ def ingest_once():
         gs = clean_gs(a.get('gs'))
 
         if push_secret and push_rules:
-            # Push 條件：match 中咗某條 enabled rule，而且已 enrich registration（避免 push hex）。
+            # Push 條件：match 中咗某條 enabled rule，而且已 enrich registration（避免 push hex）；
+            # 軍機規則例外，見下面 military_hex。
             # callsign / icao 平路免查 registry；type / registration / route / country 要 registry
             # 先補查再 match。Dedup：aircraft_registry_cache.hke_notified_at（同 backfill 一致）。
             fields = {'callsign': flight, 'icao': icao}
-            matched_label = match_rule(fields, push_rules)
+            rule = matched_rule(fields, push_rules)
             reg_row = None
-            need_reg = matched_label is None and rules_need_registry(push_rules)
-            if matched_label or need_reg:
+            need_reg = rule is None and rules_need_registry(push_rules)
+            if rule or need_reg:
                 cur.execute(
                     "SELECT registration, from_airport, to_airport, aircraft_type, operator_country, "
                     "hke_notified_at, hke_push_failed_at, hke_push_fail_count "
@@ -96,8 +97,9 @@ def ingest_once():
             if need_reg and reg_row:
                 fields.update({'registration': reg_row[0], 'from': reg_row[1], 'to': reg_row[2],
                                'type': reg_row[3], 'country': reg_row[4]})
-                matched_label = match_rule(fields, push_rules)
-            if matched_label:
+                rule = matched_rule(fields, push_rules)
+            if rule:
+                matched_label = rule[0]
                 registration = reg_row[0] if reg_row and reg_row[0] else None
                 from_airport = reg_row[1] if reg_row and reg_row[1] else None
                 to_airport = reg_row[2] if reg_row and reg_row[2] else None
@@ -105,7 +107,11 @@ def ingest_once():
                 hke_push_failed_at = reg_row[6] if reg_row and reg_row[6] else None
                 hke_push_fail_count = reg_row[7] if reg_row and reg_row[7] else 0
 
-                if not registration:
+                # 軍機好少補到 registration，等佢就永遠唔會 push：中咗軍機規則就用 hex 照 push。
+                # 但 registry 一定要有 row（enrich_registry 喺佢第一輪 pipeline 就會補），
+                # 否則下面 hke_notified_at 寫唔落，冇 dedup 就會每分鐘 push 一次。
+                military_hex = rule[1] == 'military' and reg_row is not None
+                if not registration and not military_hex:
                     # callsign 廣播咗 HKE/UO，但 reg 仲未 enrich → skip，等下個 cycle 補到再 push
                     print(json.dumps({
                         'event': 'push_hke_wait_reg',
@@ -130,19 +136,9 @@ def ingest_once():
                         except (ValueError, TypeError):
                             fail_count_today = 0
                     if not already_notified_today and fail_count_today < HKE_PUSH_MAX_RETRY:
-                        # 格式：HKE confirm: HKE625 | B-LEL | Tokyo (HND)>Hong Kong (HKG)
-                        # 冇 callsign 就用 hex —— 直接 .strip() 會 AttributeError
-                        # 拖冧成個 cycle（軍機近半冇 callsign），詳見 push_label()
-                        flight_label = push_label(flight, icao)
-                        parts = [f"{matched_label} confirm: {flight_label}", registration]
-                        if from_airport and to_airport:
-                            parts.append(f"{from_airport}>{to_airport}")
-                        elif from_airport:
-                            parts.append(from_airport)
-                        elif to_airport:
-                            parts.append(to_airport)
-
-                        msg = " | ".join(parts) + f"\nhttps://www.flightradar24.com/data/aircraft/{registration.lower()}"
+                        # 格式同冇 callsign / registration 嘅處理：見 push_message()
+                        msg = push_message(matched_label, flight, icao, registration,
+                                           from_airport, to_airport)
                         status = send_push(push_secret, msg)
                         log_push(cur, now, icao, flight, registration, matched_label,
                                  (f"{from_airport}>{to_airport}" if from_airport and to_airport

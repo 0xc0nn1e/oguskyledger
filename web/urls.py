@@ -5,7 +5,7 @@ link 唔死。Frontend JS link 直接生 `/aircraft/<hex>/` 新 URL。
 """
 
 from django.http import HttpResponseRedirect
-from django.urls import path
+from django.urls import path, re_path
 
 from . import views
 
@@ -28,7 +28,9 @@ urlpatterns = [
     path('push-rules/', views.PushRulesView.as_view(), name='push-rules'),
     path('push-log/', views.PushLogView.as_view(), name='push-log'),
     path('watchlist/', views.WatchlistView.as_view(), name='watchlist'),
-    path('aircraft/<str:icao>/', views.AircraftDetailView.as_view(), name='aircraft-detail'),
+    # 淨係收 ICAO 24-bit hex；`~` 開頭係 readsb 畀非 ICAO 地址（TIS-B 等）嘅記法，registry 有
+    re_path(r'^aircraft/(?P<icao>~?[0-9A-Fa-f]{6})/$', views.AircraftDetailView.as_view(),
+            name='aircraft-detail'),
     # /coverage 已 cut，舊 link 永久 301 → home
     path('coverage/', lambda r: HttpResponseRedirect('/'), name='coverage-legacy'),
     # legacy compat：舊 ?icao= query string 入面接住 redirect

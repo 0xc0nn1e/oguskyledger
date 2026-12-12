@@ -101,6 +101,26 @@ def push_label(callsign, icao):
     return cs if cs else (icao or '').strip().upper()
 
 
+def push_message(label, callsign, icao, registration, from_airport, to_airport):
+    """Push 內容，例如「HK Express confirm: HKE625 | B-LEL | Tokyo (HND)>Hong Kong (HKG)」+ FR24 link。
+
+    冇 registration（軍機規則用 hex push）就用 hex 認，唔加 FR24 link（FR24 要 registration）；
+    冇 callsign 時第一格已經係 hex（push_label），唔再重覆。
+    """
+    flight_label = push_label(callsign, icao)
+    hex_label = (icao or '').strip().upper()
+    ident = registration or (hex_label if flight_label != hex_label else None)
+    parts = [f"{label} confirm: {flight_label}"] + ([ident] if ident else [])
+    if from_airport and to_airport:
+        parts.append(f"{from_airport}>{to_airport}")
+    elif from_airport or to_airport:
+        parts.append(from_airport or to_airport)
+    msg = " | ".join(parts)
+    if registration:
+        msg += f"\nhttps://www.flightradar24.com/data/aircraft/{registration.lower()}"
+    return msg
+
+
 def load_enabled_rules(conn):
     """回 [(label, match_type, [值, ...]), ...]，只係 enabled 嗰啲。"""
     cur = conn.cursor()
@@ -118,17 +138,18 @@ def rules_need_registry(rules):
     return any(mt not in _CHEAP_TYPES for _, mt, _ in rules)
 
 
-def match_rule(fields, rules):
+def matched_rule(fields, rules):
     """fields = {callsign, icao, registration, type, from, to, country}。
 
-    中邊條 enabled rule 就回個 label，冇就 None。route 比 from 同 to 兩個。
+    中邊條 enabled rule 就回成條 rule (label, match_type, values)，冇就 None。route 比 from 同 to 兩個。
     """
-    for label, match_type, values in rules:
+    for rule in rules:
+        label, match_type, values = rule
         if match_type == 'military':
             # 唔係比欄位，而係由 icao hex 區段判定。值 = 軍方代號（US）或者 ANY。
             tag = military_tag(fields.get('icao'))
             if tag and ('ANY' in values or tag in values):
-                return label
+                return rule
             continue
         cands = [fields.get('from'), fields.get('to')] if match_type == 'route' else [fields.get(match_type)]
         substr = match_type in _SUBSTR_TYPES
@@ -137,5 +158,11 @@ def match_rule(fields, rules):
                 continue
             cu = str(c).strip().upper()
             if (any(v in cu for v in values) if substr else any(cu.startswith(v) for v in values)):
-                return label
+                return rule
     return None
+
+
+def match_rule(fields, rules):
+    """同 matched_rule()，但淨係回 label。"""
+    rule = matched_rule(fields, rules)
+    return rule[0] if rule else None

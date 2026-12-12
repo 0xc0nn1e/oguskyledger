@@ -14,6 +14,9 @@ Today（task #19 第一輪）：
 Stub 暫時回 200 + {todo: True}，畀 frontend 知道 endpoint 存在。下輪逐個 fill 真實 query。
 """
 
+import re
+from datetime import date, datetime
+
 from django.http import JsonResponse
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -27,6 +30,23 @@ from web.models import SiteConfig
 def _page_size():
     """server 分頁每頁數 —— 由 SiteConfig 單例（admin 可改）讀，server 為單一真源。"""
     return SiteConfig.load().page_size
+
+
+# 淨係收 YYYY-MM-DD：date.fromisoformat() 仲會收 20261212、2026-W50-6 呢啲格式
+_DAY_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+
+
+def _day_param(request):
+    """`?day=`：冇就用今日（JST）；唔係真嘅 YYYY-MM-DD 日子回 None（view 回 400，唔好 500）。"""
+    raw = request.GET.get('day')
+    if not raw:
+        return datetime.now(queries.JST).strftime('%Y-%m-%d')
+    if not _DAY_RE.fullmatch(raw):
+        return None
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        return None
 
 
 def _is_watched(icao):
@@ -178,8 +198,9 @@ def today(request):
 
     回 rows + filter options（每個 dropdown）+ count。
     """
-    from datetime import datetime as _dt
-    day = request.GET.get('day') or _dt.now(queries.JST).strftime('%Y-%m-%d')
+    day = _day_param(request)
+    if day is None:
+        return Response({'error': 'bad_day'}, status=400)
     sort = request.GET.get('sort', 'last_seen')
     filters = {k: request.GET.get(k, '') for k in
                ('country', 'operator', 'type', 'from', 'to', 'cat', 'mil')}
@@ -246,6 +267,7 @@ def today(request):
 @api_view(['GET'])
 def summary(request):
     """/api/summary?day=<JST date>：home page 用嘅 operator breakdown + total。"""
-    from datetime import datetime as _dt
-    day = request.GET.get('day') or _dt.now(queries.JST).strftime('%Y-%m-%d')
+    day = _day_param(request)
+    if day is None:
+        return Response({'error': 'bad_day'}, status=400)
     return Response(queries.query_summary(day))

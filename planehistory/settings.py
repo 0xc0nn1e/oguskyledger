@@ -7,6 +7,7 @@ Plane-history ADS-B 接收記錄器（learning Django project）。
 """
 
 import json
+import os
 from pathlib import Path
 
 import pymysql
@@ -89,6 +90,23 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'planehistory.wsgi.application'
 
+
+def db_timeouts(web):
+    """MySQL socket timeout（秒）。
+
+    Web request 唔可以無限等 MySQL socket：registry / SiteConfig 遇 table lock 或半死
+    connection 時，寧願 5 秒內回 optional fallback，都唔好拖到 gunicorn 30 秒 timeout 殺 worker。
+    management command（統計 cache、航線匯入、healthcheck）冇呢個限制，慢 query 本身就要
+    十幾秒，5 秒 read_timeout 會令佢中途斷線，所以用長 timeout。
+    """
+    if web:
+        return {'connect_timeout': 3, 'read_timeout': 5, 'write_timeout': 5}
+    return {'connect_timeout': 3, 'read_timeout': 300, 'write_timeout': 300}
+
+
+# planehistory/wsgi.py 載入 settings 之前會設 PLANE_HISTORY_WEB=1（即係 gunicorn）
+_WEB_PROCESS = os.environ.get('PLANE_HISTORY_WEB') == '1'
+
 # Database：用 src/config.json 入面 mysql block
 _mysql = PLANE_HISTORY['mysql']
 DATABASES = {
@@ -103,14 +121,11 @@ DATABASES = {
         # 有負載時每個 web request 都重新做 connect handshake。
         'CONN_MAX_AGE': None,
         'CONN_HEALTH_CHECKS': True,
-        # Web request 唔可以無限等 MySQL socket：registry / SiteConfig 遇 table lock
-        # 或半死 connection 時，寧願 5 秒內回 optional fallback，都唔好拖到
-        # gunicorn 30 秒 timeout 殺 worker。背景 ingest 仍用 src/db.py 嘅長 timeout。
+        # web 用短 timeout、management command 用長 timeout，原因睇 db_timeouts()。
+        # 背景 ingest 嘅 src/*.py 唔經 Django，用 src/db.py。
         'OPTIONS': {
             'charset': 'utf8mb4',
-            'connect_timeout': 3,
-            'read_timeout': 5,
-            'write_timeout': 5,
+            **db_timeouts(_WEB_PROCESS),
         },
     },
 }
@@ -156,10 +171,11 @@ REST_FRAMEWORK = {
     'DEFAULT_FILTER_BACKENDS': ['django_filters.rest_framework.DjangoFilterBackend'],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 100,
+    # Browsable API（瀏覽器開 /api/* 見到嘅 HTML 介面）淨係 DEBUG 先開；
+    # prod 一律回 JSON，前端 fetch 本身就係攞 JSON
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
-        # DEBUG 時保留 Browsable API；prod 可以剔走
-        'rest_framework.renderers.BrowsableAPIRenderer',
+        *(['rest_framework.renderers.BrowsableAPIRenderer'] if DEBUG else []),
     ],
 }
 

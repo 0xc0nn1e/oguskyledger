@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from db import connect, dict_cursor, column_set
 
@@ -44,17 +44,22 @@ if 'operator_country' not in columns:
 # 但唔寫 operator_country，所以兩個欄位都要檢查，唔可以淨睇 operator）。
 # 以前全表攞晒再每分鐘重寫 1000+ 行一樣嘅值，個大 transaction 鎖住
 # aircraft_registry_cache，搞到 build_passes 成日 lock wait timeout、
-# 成個 step 又撞 ingest_pipeline 嘅 60 秒上限
+# 成個 step 又撞 ingest_pipeline 嘅 60 秒上限。
+# 淨係睇最近 24 小時見過嘅機：新機下一分鐘就補到；成 30 日 raw 每分鐘掃一次要成秒半，
+# 而 24 小時外嘅機每分鐘重試都係推唔到（前綴規則冇變），架機再出現自然會返入範圍。
+since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec='microseconds')
 cur.execute(
     '''
     SELECT s.icao, COALESCE(MAX(s.flight), '') AS flight
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
+    WHERE s.seen_at >= %s
     GROUP BY s.icao
     HAVING COALESCE(MAX(c.operator), '') = ''
         OR COALESCE(MAX(c.operator_country), '') = ''
     ORDER BY s.icao
-    '''
+    ''',
+    (since,),
 )
 rows = cur.fetchall()
 

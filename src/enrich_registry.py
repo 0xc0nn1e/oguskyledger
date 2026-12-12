@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from db import connect, dict_cursor
 
@@ -29,14 +29,18 @@ def infer_from_icao(icao):
 conn = connect()
 cur = dict_cursor(conn)
 
+# 淨係睇最近 24 小時見過嘅機：新機喺佢第一輪 pipeline 就會補到 registry row，
+# 唔使每分鐘掃成 30 日 raw
+since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec='microseconds')
 cur.execute(
     '''
     SELECT DISTINCT s.icao
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
-    WHERE c.icao IS NULL
+    WHERE c.icao IS NULL AND s.seen_at >= %s
     ORDER BY s.icao
-    '''
+    ''',
+    (since,),
 )
 missing = [r['icao'] for r in cur.fetchall()]
 

@@ -102,14 +102,49 @@ class JapanAirportsDataTests(SimpleTestCase):
 
 
 class DatabaseSocketTimeoutTests(SimpleTestCase):
-    """Web DB socket 一定要早過 gunicorn 30 秒 timeout 收手。"""
+    """Web DB socket 一定要早過 gunicorn 30 秒 timeout 收手；management command 就要夠長。"""
 
-    def test_web_mysql_connect_同讀寫都有短_timeout(self):
-        options = settings.DATABASES['default']['OPTIONS']
+    def test_web_用短_timeout_command_用長_timeout(self):
+        from planehistory.settings import db_timeouts
 
-        self.assertLessEqual(options['connect_timeout'], 5)
-        self.assertLessEqual(options['read_timeout'], 10)
-        self.assertLessEqual(options['write_timeout'], 10)
+        web = db_timeouts(web=True)
+        self.assertLessEqual(web['connect_timeout'], 5)
+        self.assertLessEqual(web['read_timeout'], 10)
+        self.assertLessEqual(web['write_timeout'], 10)
+        self.assertGreaterEqual(db_timeouts(web=False)['read_timeout'], 60)
+
+    def test_wsgi_喺載入_settings_之前標記_web_process(self):
+        import os
+        import runpy
+        from pathlib import Path
+        from unittest import mock
+
+        seen = {}
+
+        def fake_get_wsgi_application():
+            seen['flag'] = os.environ.get('PLANE_HISTORY_WEB')
+            return object()
+
+        with mock.patch.dict(os.environ), \
+                mock.patch('django.core.wsgi.get_wsgi_application', fake_get_wsgi_application):
+            os.environ.pop('PLANE_HISTORY_WEB', None)
+            runpy.run_path(str(Path(settings.BASE_DIR) / 'planehistory' / 'wsgi.py'))
+        self.assertEqual(seen['flag'], '1')
+
+
+class AircraftUrlTests(SimpleTestCase):
+    """飛機頁 URL 淨係收 ICAO hex（registry 有 `~` 開頭嘅非 ICAO 地址），亂嘢直接 404。"""
+
+    def test_hex_先_match(self):
+        from django.urls import Resolver404, resolve
+
+        for ok in ('/aircraft/86ec12/', '/aircraft/86EC12/', '/aircraft/~2d0a5b/'):
+            with self.subTest(path=ok):
+                self.assertEqual(resolve(ok).url_name, 'aircraft-detail')
+        for bad in ('/aircraft/86ec1/', '/aircraft/86ec123/', '/aircraft/xyz123/',
+                    '/aircraft/<script>/', '/aircraft/~~86ec12/'):
+            with self.subTest(path=bad), self.assertRaises(Resolver404):
+                resolve(bad)
 
 
 class AircraftGooglebotBlockMiddlewareTests(SimpleTestCase):
