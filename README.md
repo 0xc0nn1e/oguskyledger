@@ -83,6 +83,16 @@ cp src/config.example.json src/config.json
 .venv/bin/python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
 
+MySQL 用 repo 入面嘅 `compose.yaml`（MySQL 8.4，container `plane-history-mysql-1`，只聽 `127.0.0.1:3308`，重開機後自己起返）。密碼檔放喺唔入 git 嘅 `secrets/`：
+
+```bash
+mkdir -m 700 secrets
+# mysql_password 要同 src/config.json 嘅 mysql.password 一樣
+python3 -c "import json; print(json.load(open('src/config.json'))['mysql']['password'], end='')" > secrets/mysql_password
+openssl rand -base64 32 > secrets/mysql_root_password
+docker compose up -d
+```
+
 ## Quick start
 
 ```bash
@@ -169,13 +179,13 @@ done
 - 舊 log：`*.log.1`（啱啱改名）同 `*.log.1.gz` … `*.log.3.gz`（`daily_maintenance` 壓縮，`.1.gz` 最新）
 - `data/.healthcheck_state.json`：feed watchdog 嘅 dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` 嘅每小時統計快照（`refresh_stats_cache` 寫，web request 只讀）
-- MySQL：`127.0.0.1:3306`，DB `plane_history`（connection info 喺 `src/config.json` 入面）
+- MySQL：`127.0.0.1:3308`（`compose.yaml` 嘅 `plane-history-mysql-1`，資料喺 Docker volume `plane-history_mysql-data`），DB `plane_history`（connection info 喺 `src/config.json` 入面）
 
 ## 備份
 
 `daily_maintenance` 每日 04:30 用 `docker exec … mysqldump --single-transaction` 備份 `plane_history` DB（`sightings_raw` 除外：MySQL 只留 30 日，長期 raw 喺 `data/raw-archive/`），gzip 後寫入 `backup.dir`，順手將 `data/raw-archive/` 未有嘅日檔抄過去 `backup.dir/raw-archive/`。DB 備份留最新 14 份（`backup.keep`），raw 存檔永遠唔刪。
 
-- 啟用：喺外置碟 / NAS 開個目錄，填入 `src/config.json` → `backup.dir`；`backup.container` 係 MySQL 嘅 Docker container 名。`dir` 留空 = 未啟用，`daily_maintenance` 只會印 `backup_skipped`
+- 啟用：喺外置碟 / NAS 開個目錄，填入 `src/config.json` → `backup.dir`；`backup.container` 係 MySQL 嘅 Docker container 名（用 `compose.yaml` 就係 `plane-history-mysql-1`）。`dir` 留空 = 未啟用，`daily_maintenance` 只會印 `backup_skipped`
 - 目錄唔存在就當失敗，**唔會自動建立**：碟冇掛嗰陣唔會靜靜雞寫落系統碟
 - 密碼經環境變數 `MYSQL_PWD` 帶入 container，唔會出現喺 `ps` 睇到嘅 argv；備份檔權限 0600（入面有 `auth_user` 密碼 hash 同 session）
 - 先寫暫存檔，驗過 mysqldump 尾行 `Dump completed` 同 gzip CRC 先改做正式檔名，唔會留低半截備份

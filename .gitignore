@@ -30,6 +30,8 @@ local_settings.py
 .env
 .env.*
 src/config.json
+# compose.yaml 嘅 MySQL 密碼檔
+secrets/
 
 # Runtime data（log / err / sqlite snapshot 等）
 data/

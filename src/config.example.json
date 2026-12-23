@@ -13,7 +13,7 @@
   },
   "mysql": {
     "host": "127.0.0.1",
-    "port": 3306,
+    "port": 3308,
     "user": "plane_history",
     "password": "CHANGE_ME",
     "database": "plane_history"
@@ -34,7 +34,7 @@
   },
   "backup": {
     "dir": "",
-    "container": "mysql",
+    "container": "plane-history-mysql-1",
     "docker_bin": "/usr/local/bin/docker",
     "keep": 14
   }

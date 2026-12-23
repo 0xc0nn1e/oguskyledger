@@ -84,6 +84,16 @@ cp src/config.example.json src/config.json
 .venv/bin/python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
 
+MySQL は repo の `compose.yaml` で起動する（MySQL 8.4、container `plane-history-mysql-1`、`127.0.0.1:3308` のみで待ち受け、再起動後は自動で立ち上がる）。パスワードファイルは git に入れない `secrets/` に置く：
+
+```bash
+mkdir -m 700 secrets
+# mysql_password は src/config.json の mysql.password と同じ値にする
+python3 -c "import json; print(json.load(open('src/config.json'))['mysql']['password'], end='')" > secrets/mysql_password
+openssl rand -base64 32 > secrets/mysql_root_password
+docker compose up -d
+```
+
 ## Quick start
 
 ```bash
@@ -170,13 +180,13 @@ done
 - 古い log：`*.log.1`（リネーム直後）と `*.log.1.gz` … `*.log.3.gz`（`daily_maintenance` が圧縮、`.1.gz` が最新）
 - `data/.healthcheck_state.json`：feed watchdog の dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` の毎時統計 snapshot（`refresh_stats_cache` が書き、web request は読むだけ）
-- MySQL：`127.0.0.1:3306`、DB `plane_history`（connection info は `src/config.json`）
+- MySQL：`127.0.0.1:3308`（`compose.yaml` の `plane-history-mysql-1`、データは Docker volume `plane-history_mysql-data`）、DB `plane_history`（connection info は `src/config.json`）
 
 ## バックアップ
 
 `daily_maintenance` が毎日 04:30 に `docker exec … mysqldump --single-transaction` で `plane_history` DB をバックアップし（`sightings_raw` は除外：MySQL には 30 日分しか残らず、長期の raw は `data/raw-archive/` にある）、gzip して `backup.dir` に書き込む。ついでに `data/raw-archive/` の日別ファイルのうちまだ無いものを `backup.dir/raw-archive/` へコピー。DB バックアップは最新 14 個を保持（`backup.keep`）、raw アーカイブは削除しない。
 
-- 有効化：外付けディスク / NAS にディレクトリを作り、`src/config.json` → `backup.dir` に設定。`backup.container` は MySQL の Docker container 名。`dir` が空なら無効で、`daily_maintenance` は `backup_skipped` を出すだけ
+- 有効化：外付けディスク / NAS にディレクトリを作り、`src/config.json` → `backup.dir` に設定。`backup.container` は MySQL の Docker container 名（repo の `compose.yaml` なら `plane-history-mysql-1`）。`dir` が空なら無効で、`daily_maintenance` は `backup_skipped` を出すだけ
 - ディレクトリが無ければ失敗扱いで、**自動作成はしない**：ディスク未接続時に黙ってシステムディスクへ書かないため
 - パスワードは環境変数 `MYSQL_PWD` で container に渡し、`ps` で見える argv には出ない。バックアップファイルは 0600（`auth_user` のパスワードハッシュと session を含む）
 - まず一時ファイルに書き、mysqldump 末尾の `Dump completed` と gzip CRC を確認してから正式なファイル名にするので、書きかけのバックアップは残らない

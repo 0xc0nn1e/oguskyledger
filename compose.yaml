@@ -1,0 +1,46 @@
+# plane-history 自己嘅 MySQL。
+#   啟動：docker compose up -d      狀態：docker compose ps
+# 密碼由 secrets/ 讀（唔入 git），第一次啟動前要有呢兩個檔：
+#   secrets/mysql_password       同 src/config.json -> mysql.password 一樣
+#   secrets/mysql_root_password  淨係 container 入面用（管理、備份）
+name: plane-history
+
+services:
+  mysql:
+    image: mysql:8.4
+    command:
+      # DB 預設 collation 要係 utf8mb4_unicode_ci：seen_at 等字串欄嘅比較同排序靠佢。
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # 單機、靠每日 dump 備份，唔使 binlog。
+      - --skip-log-bin
+    environment:
+      MYSQL_DATABASE: plane_history
+      MYSQL_USER: plane_history
+      MYSQL_PASSWORD_FILE: /run/secrets/mysql_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+    secrets:
+      - mysql_password
+      - mysql_root_password
+    ports:
+      # 只開俾本機。
+      - "127.0.0.1:3308:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # 行 TCP：初始化期間嘅臨時 server 只聽 socket，所以初始化完先會 healthy。
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+
+secrets:
+  mysql_password:
+    file: ./secrets/mysql_password
+  mysql_root_password:
+    file: ./secrets/mysql_root_password

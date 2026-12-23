@@ -83,6 +83,16 @@ cp src/config.example.json src/config.json
 .venv/bin/python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
 
+MySQL runs from the repo's `compose.yaml` (MySQL 8.4, container `plane-history-mysql-1`, listening on `127.0.0.1:3308` only, restarts by itself after a reboot). The password files live in `secrets/`, which is not in git:
+
+```bash
+mkdir -m 700 secrets
+# mysql_password must match mysql.password in src/config.json
+python3 -c "import json; print(json.load(open('src/config.json'))['mysql']['password'], end='')" > secrets/mysql_password
+openssl rand -base64 32 > secrets/mysql_root_password
+docker compose up -d
+```
+
 ## Quick start
 
 ```bash
@@ -169,13 +179,13 @@ The old `src/*.py` stays in the working tree as a rollback safety net. After 14 
 - Old logs: `*.log.1` (just renamed) and `*.log.1.gz` … `*.log.3.gz` (compressed by `daily_maintenance`, `.1.gz` is the newest)
 - `data/.healthcheck_state.json`: the feed watchdog's dedup state (last_alert_at + last_alerted)
 - `data/stats-cache.json`: the hourly statistics snapshot behind `/api/stats` + `/api/discover` (written by `refresh_stats_cache`, read-only for web requests)
-- MySQL: `127.0.0.1:3306`, DB `plane_history` (connection info in `src/config.json`)
+- MySQL: `127.0.0.1:3308` (`plane-history-mysql-1` from `compose.yaml`, data in the Docker volume `plane-history_mysql-data`), DB `plane_history` (connection info in `src/config.json`)
 
 ## Backup
 
 Every day at 04:30, `daily_maintenance` backs up the `plane_history` DB with `docker exec … mysqldump --single-transaction` (except `sightings_raw`: MySQL keeps only 30 days of it, and long-term raw lives in `data/raw-archive/`), gzips it into `backup.dir`, and copies any `data/raw-archive/` day files the backup does not have yet into `backup.dir/raw-archive/`. The newest 14 DB backups are kept (`backup.keep`); archived raw days are never deleted.
 
-- To enable: create a directory on an external disk / NAS and put it in `src/config.json` → `backup.dir`; `backup.container` is the name of the MySQL Docker container. An empty `dir` means disabled, and `daily_maintenance` only prints `backup_skipped`
+- To enable: create a directory on an external disk / NAS and put it in `src/config.json` → `backup.dir`; `backup.container` is the name of the MySQL Docker container (`plane-history-mysql-1` with the repo's `compose.yaml`). An empty `dir` means disabled, and `daily_maintenance` only prints `backup_skipped`
 - A missing directory is a failure and is **never created automatically**, so an unmounted disk can't silently send backups to the system disk
 - The password reaches the container through the `MYSQL_PWD` environment variable, never through the argv that `ps` shows; backup files are mode 0600 (they hold `auth_user` password hashes and sessions)
 - The dump goes to a temporary file first and only takes its final name after the mysqldump `Dump completed` trailer and the gzip CRC check out, so no half-written backup is left behind
