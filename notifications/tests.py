@@ -4,9 +4,12 @@
 點解一定要 SimpleTestCase：見 `tracking/tests.py` 個 module docstring。
 """
 
+import contextlib
 import importlib
+import io
 import sys
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -123,3 +126,233 @@ class NotifierTests(SimpleTestCase):
         with mock.patch.object(notifier._OPENER, 'open', side_effect=urllib.error.URLError('down')), \
                 mock.patch('builtins.print'):
             self.assertIsNone(notifier.send_push(self.SECRET, 'x'))
+
+    def test_timeout_可以由_caller_縮短(self):
+        # ingest.py 成個 step 得 30 秒，唔可以俾一個 push 食晒 15 秒
+        notifier = _src_module('notifier')
+        resp = mock.MagicMock(status=200)
+        resp.__enter__.return_value = resp
+        with mock.patch.object(notifier._OPENER, 'open', return_value=resp) as opened:
+            notifier.send_push(self.SECRET, 'x')
+            self.assertEqual(opened.call_args.kwargs['timeout'], notifier.TIMEOUT)
+            notifier.send_push(self.SECRET, 'x', timeout=8)
+            self.assertEqual(opened.call_args.kwargs['timeout'], 8)
+
+
+NOW = datetime(2026, 12, 24, 3, 0, 0, tzinfo=timezone.utc)   # JST 12:00
+
+
+def _ago(seconds):
+    return (NOW - timedelta(seconds=seconds)).isoformat()
+
+
+class PushStateTests(SimpleTestCase):
+    """`push_rules.push_state()` / `reg_wait_over()`：幾時可以 push、幾時要等。"""
+
+    def test_今日_JST_推過就唔再推_尋日嘅唔計(self):
+        push_state = _src_module('push_rules').push_state
+        # JST 12-24 00:00:01 同 12-23 23:59:59：日界係 JST，唔係 UTC
+        self.assertEqual(push_state(NOW, '2026-12-23T15:00:01+00:00', None, 0), (True, 0, 0.0))
+        self.assertEqual(push_state(NOW, '2026-12-23T14:59:59+00:00', None, 0), (False, 0, 0.0))
+
+    def test_失敗之後隔耐啲再試_唔係衰三次就收工(self):
+        push_state = _src_module('push_rules').push_state
+        self.assertEqual(push_state(NOW, None, _ago(30), 1), (False, 1, 20.0))    # 第 1 次後等 50 秒
+        self.assertEqual(push_state(NOW, None, _ago(60), 1), (False, 1, 0.0))     # 下一輪就試得
+        self.assertEqual(push_state(NOW, None, _ago(240), 3), (False, 3, 50.0))   # 第 3 次後等 290 秒
+        self.assertEqual(push_state(NOW, None, _ago(1200), 7), (False, 7, 590.0))  # 之後每 30 分鐘
+        # 尋日（JST）嘅失敗唔計：跨日由 0 開始
+        self.assertEqual(push_state(NOW, None, '2026-12-23T14:00:00+00:00', 8), (False, 0, 0.0))
+
+    def test_壞資料當冇_冇時區當_UTC(self):
+        push_state = _src_module('push_rules').push_state
+        self.assertEqual(push_state(NOW, 'garbage', 'x', 'y'), (False, 0, 0.0))
+        self.assertEqual(push_state(NOW, None, '2026-12-24T02:59:00', 2), (False, 2, 50.0))
+
+    def test_等登記號碼有上限(self):
+        push_rules = _src_module('push_rules')
+        self.assertFalse(push_rules.reg_wait_over(None, NOW))
+        self.assertFalse(push_rules.reg_wait_over(_ago(120), NOW))
+        self.assertTrue(push_rules.reg_wait_over(_ago(push_rules.REG_WAIT_SECONDS), NOW))
+
+
+class _FakeCursor:
+    """淨係識 ingest.py push 階段用到嗰幾句 SQL；每句都記低，test 用嚟對次序。"""
+
+    def __init__(self, db):
+        self.db = db
+        self._rows = []
+
+    def execute(self, sql, params=()):
+        sql = ' '.join(sql.split())
+        params = tuple(params)
+        self.db.statements.append((sql, params))
+        if sql.startswith('SELECT label, match_type'):
+            rows = self.db.rules
+        elif 'information_schema.COLUMNS' in sql:
+            rows = [(1,)]
+        elif sql.startswith("SHOW TABLES LIKE 'callsign_routes'"):
+            rows = [('callsign_routes',)] if self.db.routes is not None else []
+        elif 'FROM aircraft_registry_cache WHERE icao' in sql:
+            rows = [self.db.registry[params[0]]] if params[0] in self.db.registry else []
+        elif 'FROM callsign_routes WHERE callsign' in sql:
+            rows = [self.db.routes[params[0]]] if params[0] in (self.db.routes or {}) else []
+        elif sql.startswith('SELECT MIN(seen_at) FROM sightings_raw'):
+            rows = [(self.db.first_seen.get(params[0]),)]
+        else:
+            rows = []
+        self._rows = list(rows)
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
+
+
+class _FakeDb:
+    def __init__(self, registry=None, routes=None, first_seen=None, rules=None):
+        # registry row：(registration, aircraft_type, operator_country, notified_at, failed_at, fail_count)
+        self.registry = registry or {}
+        self.routes = routes
+        self.first_seen = first_seen or {}
+        self.rules = rules or [('HK Express', 'callsign', 'HKE,UO')]
+        self.statements = []
+        self.closed = False
+
+    def cursor(self):
+        return _FakeCursor(self)
+
+    def commit(self):
+        self.statements.append(('COMMIT', ()))
+
+    def close(self):
+        self.closed = True
+
+    def sql(self, prefix):
+        return [(s, p) for s, p in self.statements if s.startswith(prefix)]
+
+
+class IngestPushTests(SimpleTestCase):
+    """`src/ingest.py` 嘅 push 階段（假 DB、假 push server）。"""
+
+    ROUTES = {'HKE625': ('Tokyo (HND)', 'Hong Kong (HKG)')}
+
+    def _push(self, db, seen, status=200, elapsed=1.0):
+        ingest = _src_module('ingest')
+        with mock.patch.object(ingest, 'send_push', return_value=status) as send, \
+                mock.patch.object(ingest.time, 'monotonic', return_value=ingest._STARTED + elapsed), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            ingest.push_matches(db, seen, NOW, 'fake-secret')
+        return send, out.getvalue()
+
+    def test_航線用_callsign_routes_唔用_registry_舊值(self):
+        db = _FakeDb(registry={'780cb0': ('B-LEL', 'A321', '香港', None, None, 0)}, routes=self.ROUTES)
+        send, _ = self._push(db, [('780cb0', 'HKE0625'), ('86ec12', 'ANA1')])   # 前導零照認
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1],
+                         'HK Express confirm: HKE0625 | B-LEL | Tokyo (HND)>Hong Kong (HKG)\n'
+                         'https://www.flightradar24.com/data/aircraft/b-lel')
+        self.assertFalse(any('from_airport' in s for s, _ in db.sql('SELECT registration')),
+                         msg='唔可以再讀 registry 嘅機身級 from/to')
+        (_, logged), = db.sql('INSERT INTO push_log')
+        self.assertEqual(logged[5:], ('Tokyo (HND)>Hong Kong (HKG)', 200, 1))
+        # 送完即刻 commit dedup state：之後成個 step 俾人殺都唔會推多次
+        self.assertEqual([s[:6] for s, _ in db.statements[-2:]], ['UPDATE', 'COMMIT'])
+        self.assertIn('hke_notified_at = %s', db.statements[-2][0])
+
+    def test_VRS_冇嗰個_callsign_就唔寫航線(self):
+        db = _FakeDb(registry={'780cb0': ('B-LEL', 'A321', '香港', None, None, 0)}, routes={})
+        send, _ = self._push(db, [('780cb0', 'HKE999')])
+        self.assertEqual(send.call_args.args[1].split('\n')[0], 'HK Express confirm: HKE999 | B-LEL')
+
+    def test_冇登記號碼_等夠時間就用_hex_推(self):
+        registry = {'7892b0': (None, None, None, None, None, 0)}
+        db = _FakeDb(registry=registry, routes={}, first_seen={'7892b0': _ago(60)})
+        send, out = self._push(db, [('7892b0', 'HKE890')])
+        send.assert_not_called()
+        self.assertIn('push_hke_wait_reg', out)
+
+        db = _FakeDb(registry=registry, routes={}, first_seen={'7892b0': _ago(180)})
+        send, _ = self._push(db, [('7892b0', 'HKE890')])
+        self.assertEqual(send.call_args.args[1], 'HK Express confirm: HKE890 | 7892B0')
+        self.assertEqual(len(db.sql('UPDATE aircraft_registry_cache SET hke_notified_at')), 1)
+
+    def test_registry_未有_row_唔推_否則冇_dedup_會每分鐘推(self):
+        db = _FakeDb(registry={}, routes={}, first_seen={'7892b0': _ago(3600)})
+        send, out = self._push(db, [('7892b0', 'HKE890')])
+        send.assert_not_called()
+        self.assertIn('push_hke_wait_reg', out)
+
+    def test_今日推過_或者啱啱先失敗過_都唔送(self):
+        for row in (('B-LEL', None, None, _ago(3600), None, 0),      # 今日推過
+                    ('B-LEL', None, None, None, _ago(10), 1),        # 10 秒前先失敗，未夠鐘
+                    ('B-LEL', None, None, None, _ago(3600), 8)):     # 今日已經試夠 8 次
+            db = _FakeDb(registry={'780cb0': row}, routes=self.ROUTES)
+            send, _ = self._push(db, [('780cb0', 'HKE625')])
+            send.assert_not_called()
+            self.assertEqual(db.sql('UPDATE'), [], msg=f'{row!r}')
+
+    def test_送唔到記低次數_唔寫已通知(self):
+        db = _FakeDb(registry={'780cb0': ('B-LEL', None, None, None, _ago(120), 1)}, routes=self.ROUTES)
+        send, out = self._push(db, [('780cb0', 'HKE625')], status=None)
+        send.assert_called_once()
+        (sql, params), = db.sql('UPDATE')
+        self.assertIn('hke_push_fail_count = %s', sql)
+        self.assertNotIn('hke_notified_at', sql)
+        self.assertEqual(params[1:], (2, '780cb0'))
+        self.assertEqual(db.statements[-1][0], 'COMMIT')
+        self.assertIn('push_hke_failed', out)
+
+    def test_趕唔切_30_秒死線就留返下一輪(self):
+        db = _FakeDb(registry={'780cb0': ('B-LEL', None, None, None, None, 0)}, routes=self.ROUTES)
+        send, out = self._push(db, [('780cb0', 'HKE625')], elapsed=13)
+        send.assert_not_called()
+        self.assertIn('push_hke_deferred', out)
+        self.assertEqual(db.sql('UPDATE'), [])
+
+    def test_軍機規則冇登記都即刻推(self):
+        db = _FakeDb(registry={'ae07e1': (None, None, None, None, None, 0)}, routes={},
+                     rules=[('美軍機', 'military', 'US')], first_seen={'ae07e1': _ago(0)})
+        send, _ = self._push(db, [('ae07e1', None)])
+        self.assertEqual(send.call_args.args[1], '美軍機 confirm: AE07E1')
+
+    def _ingest_once(self, db, **patches):
+        ingest = _src_module('ingest')
+        payload = {'aircraft': [{'hex': '780CB0', 'flight': 'HKE625 ', 'alt_baro': 36000, 'gs': 450}]}
+        err = io.StringIO()
+        with mock.patch.object(ingest, 'fetch_aircraft', return_value=payload), \
+                mock.patch.object(ingest, 'connect', return_value=db), \
+                mock.patch.dict(ingest.CONFIG, {'push': {'secret': 'fake-secret'}}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+            with contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(mock.patch.object(ingest, name, value))
+                ingest.ingest_once()
+        return out.getvalue(), err.getvalue()
+
+    def test_raw_一定_commit_咗先送_push(self):
+        db = _FakeDb(registry={'780cb0': ('B-LEL', None, None, None, None, 0)}, routes=self.ROUTES)
+        at_send = []
+
+        def fake_send(secret, msg, timeout=None):
+            at_send.append([s[:25] for s, _ in db.statements])
+            return 200
+
+        out, _ = self._ingest_once(db, send_push=fake_send)
+        self.assertEqual(len(at_send), 1)
+        seen_sql = at_send[0]
+        self.assertLess(seen_sql.index('INSERT INTO sightings_raw'), seen_sql.index('COMMIT'),
+                        msg='送 push 嗰陣 raw 仲未 commit')
+        self.assertIn('"inserted_rows": 1', out)
+        self.assertTrue(db.closed)
+
+    def test_push_階段出事唔會令成個_step_報錯(self):
+        db = _FakeDb()
+        out, err = self._ingest_once(db, push_matches=mock.Mock(side_effect=RuntimeError('boom')))
+        self.assertEqual(len(db.sql('INSERT INTO sightings_raw')), 1)
+        self.assertIn(('COMMIT', ()), db.statements)
+        self.assertIn('push_error', out)
+        self.assertIn('PUSH ERROR', err)
+        self.assertTrue(db.closed)

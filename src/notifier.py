@@ -42,10 +42,13 @@ def build_request(secret, msg, ts=None, nonce=None):
     )
 
 
-def send_push(secret, msg):
-    """送一個 push，回 HTTP status；網絡出事回 None（同舊版一樣，caller 當失敗重試）。"""
+def send_push(secret, msg, timeout=TIMEOUT):
+    """送一個 push，回 HTTP status；網絡出事回 None（同舊版一樣，caller 當失敗重試）。
+
+    `timeout`：ingest.py 成個 step 得 30 秒，會傳個短啲嘅數；其他 caller 用預設。
+    """
     try:
-        with _OPENER.open(build_request(secret, msg), timeout=TIMEOUT) as resp:
+        with _OPENER.open(build_request(secret, msg), timeout=timeout) as resp:
             return resp.status
     except urllib.error.HTTPError as e:
         return e.code

@@ -16,6 +16,7 @@ callsign / icao / military 由 live feed 直接攞到（平路）；其餘要 ai
 
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 
 # 美軍判定同 /details filter、/stats 共用同一份真源（只認美軍，見嗰個 module）。呢個 script 係 legacy stdlib
 # 唔起 Django，但 tracking/services/military.py 本身零 Django import，
@@ -31,6 +32,18 @@ from tracking.services.military import military_tag  # noqa: E402
 _CHEAP_TYPES = {'callsign', 'icao', 'military'}
 # substring（contains）match 嘅 type；其餘用 startswith
 _SUBSTR_TYPES = {'route', 'country'}
+
+JST = timezone(timedelta(hours=9))
+
+# 中咗 rule 但未補到登記號碼：由今日第一次見到架機計，等咁耐都仲未有就用 hex 照 push。
+# 新機嘅登記通常幾分鐘內補到；補唔到嘅（接收機資料庫冇嗰架機）以前係永遠唔 push。
+# 約 3 分鐘，少 10 秒係因為 ingest 每 60 秒一輪、時間有少少飄。
+REG_WAIT_SECONDS = 170
+# push 失敗之後隔幾耐先再試（秒）：約 1、2、5、10 分鐘，之後每 30 分鐘。
+# 以前係「一日衰 3 次就收工」：push server 壞 3 分鐘，嗰架機成日都唔會再通知。
+RETRY_BACKOFF_SECONDS = (50, 110, 290, 590, 1790)
+# 每架機每日最多試幾多次（防止 server 長期拒收仲不停送）
+PUSH_MAX_ATTEMPTS_PER_DAY = 8
 
 
 def ensure_push_rules(conn):
@@ -88,6 +101,55 @@ def log_push(cur, pushed_at, icao, callsign, registration, label, route, http_st
     )
 
 
+def _parse_ts(value):
+    """ISO 字串 → aware datetime；壞值回 None。冇時區當 UTC（我哋一律寫 UTC）。"""
+    try:
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _jst_day(dt):
+    return dt.astimezone(JST).strftime('%Y-%m-%d')
+
+
+def push_state(now_dt, notified_at, failed_at, fail_count):
+    """由 registry 三個 hke_* 欄睇而家可唔可以 push。
+
+    回 `(今日 JST 已經 push 咗, 今日失敗次數, 仲要等幾多秒先再試)`。
+    成功同失敗都係按 JST 日計，跨日自動 reset。
+    """
+    today = _jst_day(now_dt)
+    notified = _parse_ts(notified_at)
+    notified_today = notified is not None and _jst_day(notified) == today
+    failed = _parse_ts(failed_at)
+    fails_today = 0
+    if failed is not None and _jst_day(failed) == today:
+        try:
+            fails_today = max(0, int(fail_count or 0))
+        except (TypeError, ValueError):
+            fails_today = 0
+    retry_in = 0.0
+    if fails_today:
+        wait = RETRY_BACKOFF_SECONDS[min(fails_today, len(RETRY_BACKOFF_SECONDS)) - 1]
+        retry_in = max(0.0, wait - (now_dt - failed).total_seconds())
+    return notified_today, fails_today, retry_in
+
+
+def reg_wait_over(first_seen_at, now_dt):
+    """今日第一次見到架機（`sightings_raw.seen_at`）到而家，夠唔夠 REG_WAIT_SECONDS。"""
+    first = _parse_ts(first_seen_at)
+    return first is not None and (now_dt - first).total_seconds() >= REG_WAIT_SECONDS
+
+
+def route_text(from_airport, to_airport):
+    """push_log.route 同 push message 用嘅航線字串；兩邊都冇回 None。"""
+    if from_airport and to_airport:
+        return f"{from_airport}>{to_airport}"
+    return from_airport or to_airport or None
+
+
 def push_label(callsign, icao):
     """Push message 用嘅識別字：有 callsign 用 callsign，冇就用 ICAO hex（大楷）。
 
@@ -104,17 +166,14 @@ def push_label(callsign, icao):
 def push_message(label, callsign, icao, registration, from_airport, to_airport):
     """Push 內容，例如「HK Express confirm: HKE625 | B-LEL | Tokyo (HND)>Hong Kong (HKG)」+ FR24 link。
 
-    冇 registration（軍機規則用 hex push）就用 hex 認，唔加 FR24 link（FR24 要 registration）；
+    冇 registration（軍機規則，或者等咗 REG_WAIT_SECONDS 都補唔到）就用 hex 認，唔加 FR24 link（FR24 要 registration）；
     冇 callsign 時第一格已經係 hex（push_label），唔再重覆。
     """
     flight_label = push_label(callsign, icao)
     hex_label = (icao or '').strip().upper()
     ident = registration or (hex_label if flight_label != hex_label else None)
-    parts = [f"{label} confirm: {flight_label}"] + ([ident] if ident else [])
-    if from_airport and to_airport:
-        parts.append(f"{from_airport}>{to_airport}")
-    elif from_airport or to_airport:
-        parts.append(from_airport or to_airport)
+    route = route_text(from_airport, to_airport)
+    parts = [f"{label} confirm: {flight_label}"] + ([ident] if ident else []) + ([route] if route else [])
     msg = " | ".join(parts)
     if registration:
         msg += f"\nhttps://www.flightradar24.com/data/aircraft/{registration.lower()}"

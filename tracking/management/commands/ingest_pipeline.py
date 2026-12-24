@@ -4,7 +4,7 @@ launchd 用 StartInterval=60 trigger。Build_passes 永遠跑喺 ingest 之後�
 避免 race condition（兩個 60s plist 唔保證 order）。
 
 Step：
-1. ingest.py --once          — 抓 tar1090 + HKE push
+1. ingest.py --once          — 抓 tar1090（raw 先 commit）+ push rule 通知
 2. enrich_registry.py        — prefix/country fallback
 3. backfill_reg_browser.py   — quick browser reg backfill（容錯，rc 非零繼續）
 4. enrich_operator.py        — operator by flight prefix
@@ -38,6 +38,27 @@ PIPELINE = [
 ]
 
 HELI_LABEL = 'HELI-CLUSTER'   # push_log label，同時做 cluster push 嘅 dedup key
+HELI_RETRY_MINUTES = 5        # 群集 push 送唔到，隔幾耐先再試
+
+
+def heli_cooling(last_ok_at, last_failed_at, now, cooldown_min):
+    """群集 push 而家應唔應該收住。
+
+    送到嘅 push 先起 cooldown；送唔到嘅只係隔 HELI_RETRY_MINUTES 再試。以前失敗都當數，
+    push server 啱啱喺事故嗰陣壞咗就成個 cooldown 都唔會再通知。
+    pushed_at 格式怪就當冇嗰筆紀錄，照 push。
+    """
+    for pushed_at, minutes in ((last_ok_at, cooldown_min),
+                               (last_failed_at, min(HELI_RETRY_MINUTES, cooldown_min))):
+        if not pushed_at:
+            continue
+        try:
+            age = now - datetime.fromisoformat(pushed_at)
+        except (ValueError, TypeError):
+            continue
+        if age < timedelta(minutes=minutes):
+            return True
+    return False
 
 
 class Command(BaseCommand):
@@ -83,21 +104,19 @@ class Command(BaseCommand):
             hc = query_live().get('heli_cluster') or {}
             if not hc.get('active'):
                 return
-            # dedup：cooldown 分鐘內已 push 過 HELI-CLUSTER 就唔再 push。
+            # dedup：cooldown 分鐘內已經送到過 HELI-CLUSTER 就唔再 push（見 heli_cooling）。
             # （interval job 每 cycle 都係 fresh process，所以一定要靠 DB 持久 dedup，唔可以用記憶體。）
+            last = {}
             with connection.cursor() as cur:
-                cur.execute(
-                    "SELECT pushed_at FROM push_log WHERE label = %s ORDER BY id DESC LIMIT 1",
-                    [HELI_LABEL],
-                )
-                row = cur.fetchone()
-            if row and row[0]:
-                try:
-                    last = datetime.fromisoformat(row[0])
-                    if datetime.now(timezone.utc) - last < timedelta(minutes=cfg.heli_cluster_cooldown_min):
-                        return  # 仲喺 cooldown，skip
-                except (ValueError, TypeError):
-                    pass  # pushed_at 格式怪 → 當冇 dedup 紀錄，照 push
+                for ok in (1, 0):
+                    cur.execute(
+                        "SELECT pushed_at FROM push_log WHERE label = %s AND ok = %s ORDER BY id DESC LIMIT 1",
+                        [HELI_LABEL, ok],
+                    )
+                    row = cur.fetchone()
+                    last[ok] = row[0] if row else None
+            if heli_cooling(last[1], last[0], datetime.now(timezone.utc), cfg.heli_cluster_cooldown_min):
+                return  # 仲喺 cooldown（或者啱啱先試過送唔到），skip
 
             n = hc.get('count')
             center = hc.get('center') or [0.0, 0.0]

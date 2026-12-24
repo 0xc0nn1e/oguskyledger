@@ -486,6 +486,24 @@ class PipelineOrderTests(SimpleTestCase):
         self.assertLess(names.index('archive_raw.py'), names.index('prune_raw.py'))
 
 
+class HeliCoolingTests(SimpleTestCase):
+    def test_送到先起_cooldown_送唔到只係隔一陣再試(self):
+        from tracking.management.commands.ingest_pipeline import heli_cooling
+        now = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
+
+        def ago(minutes):
+            return (now - timedelta(minutes=minutes)).isoformat()
+
+        self.assertTrue(heli_cooling(ago(29), None, now, 30))
+        self.assertFalse(heli_cooling(ago(31), None, now, 30))
+        self.assertTrue(heli_cooling(None, ago(4), now, 30))    # 啱啱送唔到：隔 5 分鐘先再試
+        self.assertFalse(heli_cooling(None, ago(6), now, 30))   # 以前失敗都當數，要等足 30 分鐘
+        self.assertFalse(heli_cooling(ago(40), ago(6), now, 30))
+        self.assertTrue(heli_cooling(ago(10), ago(40), now, 30))
+        self.assertFalse(heli_cooling('壞格式', None, now, 30))
+        self.assertFalse(heli_cooling(None, None, now, 30))
+
+
 class LogRotationTests(SimpleTestCase):
     """`maintenance.rotate_logs()` —— 兩階段 rotation：今日改名，下一次先壓縮。"""
 
