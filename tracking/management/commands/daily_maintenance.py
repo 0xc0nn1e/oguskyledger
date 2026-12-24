@@ -1,9 +1,9 @@
-"""manage.py daily_maintenance — data/ log rotation + MySQL 備份 + VRS 航線更新。
+"""manage.py daily_maintenance — data/ log rotation + MySQL 備份 + VRS 航線更新 + 年度回顧。
 
-launchd `com.connie.plane-history.maintenance` 每日 04:30 跑一次。三樣各自獨立：
+launchd `com.connie.plane-history.maintenance` 每日 04:30 跑一次。四樣各自獨立：
 一樣失敗照做其餘，任何一樣失敗 command 都回非 0（launchd last exit code 睇得到）。
 `backup.dir` 未設定就印 `backup_skipped` 跳過，唔當失敗。輸出 JSON lines，詳情睇
-tracking/services/maintenance.py 同 tracking/services/route_import.py。
+tracking/services/maintenance.py、tracking/services/route_import.py 同 tracking/services/year_review.py。
 """
 
 import json
@@ -13,15 +13,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError
 
-from tracking.services import maintenance, operator_import, route_import
+from tracking.services import maintenance, operator_import, route_import, year_review
 
 
 class Command(BaseCommand):
     help = ('每日維護：data/ log rotation、MySQL 備份去 backup.dir（未設定就跳過）、'
-            '由 VRS standing-data 更新 callsign_routes 同 callsign_operators。')
+            '由 VRS standing-data 更新 callsign_routes 同 callsign_operators、重算年度回顧。')
 
     def add_arguments(self, parser):
-        parser.add_argument('--only', choices=('rotate', 'backup', 'vrs'), help='淨係做其中一樣')
+        parser.add_argument('--only', choices=('rotate', 'backup', 'vrs', 'year'), help='淨係做其中一樣')
 
     def handle(self, *args, only=None, **opts):
         errors = []
@@ -55,6 +55,14 @@ class Command(BaseCommand):
             except (route_import.RouteImportError, DatabaseError) as e:
                 self._emit('vrs_operators_failed', {'error': str(e)})
                 errors.append(f'VRS 航空公司：{e}')
+        if only in (None, 'year'):
+            # 排最後：航空公司名啱啱更新完先計
+            try:
+                for result in year_review.refresh_due_years():
+                    self._emit('year_review', result)
+            except (DatabaseError, OSError, ValueError) as e:
+                self._emit('year_review_failed', {'error': str(e)})
+                errors.append(f'年度回顧：{e}')
         if errors:
             raise CommandError('；'.join(errors))
 

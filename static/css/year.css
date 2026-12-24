@@ -1,0 +1,50 @@
+/* /year/<年>/ 年度回顧。panel、tile、hist、top10、rtable、日曆全部重用 base.css / stats.css，呢度只補唔同嘅位。 */
+
+.year-heading {
+  margin:0 0 6px; font-size:16px; font-weight:500; letter-spacing:3px; color:var(--amber);
+}
+.year-switch { display:flex; gap:10px; align-items:center; margin:0 0 14px; font-size:10px; letter-spacing:1.5px; color:var(--x-muted); }
+.year-switch a { color:var(--mint); text-decoration:none; border:var(--border); border-radius:3px; padding:2px 8px; }
+.year-switch a:hover { color:var(--amber); }
+
+/* 6 個總數 tile：3 × 2 */
+.year-summary { grid-template-columns:repeat(3, 1fr); }
+.year-summary .stat-big .val { font-size:28px; }
+.year-summary .stat-big .sub:empty { display:none; }
+
+/* 每月班次、每月最遠：都係 1 至 12 月 12 格 */
+.hist.hist-months, .hist.hist-range { grid-template-columns:repeat(12, 1fr); }
+.hist.hist-range { gap:4px; }
+.hist.hist-range .bar-area { height:90px; }
+.hist.hist-range .val { font-size:10px; min-height:14px; }
+
+/* 紀錄 tile 入面大字嘅機（全年第一架） */
+.records .stat-big .val a { color:var(--mint-light); text-decoration:none; border-bottom:0.5px dotted rgba(170,255,240,0.4); }
+.records .stat-big .val a:hover { color:var(--amber); }
+
+/* 日曆：1 月 1 日之前嘅空位 */
+.cal-cell.cal-pad { background:transparent; }
+
+/* 機榜 6 欄：# | 註冊號 | 機型 | 航空公司 | 班次 | 日數 */
+.year-ac .row, .year-ac .cols { grid-template-columns:24px 80px 52px 1fr 56px 44px; }
+.year-ac .name a { color:var(--mint-light); text-decoration:none; border-bottom:0.5px dotted rgba(170,255,240,0.4); }
+.year-ac .name a:hover { color:var(--amber); }
+.year-ac .row .type { color:var(--mint); }
+.year-ac .row .op { color:var(--muted); font-size:10px; }
+.year-ac .op { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.year-ac .cnt.days { color:var(--muted); }
+
+/* TOP 10 名後面嘅細字附註（幾多架／幾多班） */
+.top10 .name .note { color:var(--x-muted); font-size:10px; margin-left:6px; }
+
+.year-foot { margin:10px 0 0; font-size:10px; line-height:1.6; letter-spacing:0.5px; color:var(--x-muted); }
+.year-notes { margin:0; padding-left:16px; font-size:11px; line-height:1.9; color:var(--muted); }
+
+@media (max-width:700px) {
+  .year-summary { grid-template-columns:repeat(2, 1fr); }
+  .year-summary .stat-big .val { font-size:22px; }
+  .hist.hist-months, .hist.hist-range { gap:3px; }
+  .hist.hist-months .val, .hist.hist-range .val { font-size:8px; letter-spacing:0; }
+  .year-ac .row, .year-ac .cols { grid-template-columns:20px 64px 1fr 44px 32px; }
+  .year-ac .type { display:none; }
+}

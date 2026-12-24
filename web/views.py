@@ -14,10 +14,12 @@ from datetime import datetime, timedelta, timezone
 from django.conf import settings
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import connection
+from django.http import Http404
 from django.shortcuts import redirect
 from django.views.generic import TemplateView
 
 from notifications.models import PushLog, PushRule
+from tracking.services import year_review
 
 from ._legacy_strings import STRINGS
 from .models import SiteConfig
@@ -77,6 +79,40 @@ class HomeView(PlaneHistoryBaseMixin, TemplateView):
 
 class StatsView(PlaneHistoryBaseMixin, TemplateView):
     template_name = 'web/stats.html'
+
+
+class YearReviewView(PlaneHistoryBaseMixin, TemplateView):
+    """年度回顧 —— 純 client-side render：JS fetch `/api/year/<年>`（每日預先計好嘅 JSON）。
+
+    `/year/` 冇講邊年：跳去最新一個夠資料嘅年（302，因為每年會變）；一年都未計好就照出頁，
+    頁面顯示「未計好」。
+    """
+    template_name = 'web/year.html'
+
+    def get(self, request, *args, year=None, **kwargs):
+        years = year_review.available_years()
+        if year is None and years:
+            return redirect('year-review', year=year_review.default_year(self._days(years)))
+        if year is not None and year not in years:
+            raise Http404('year review not available')
+        return super().get(request, *args, year=year, years=years, **kwargs)
+
+    @staticmethod
+    def _days(years):
+        days = {}
+        for year in years:
+            try:
+                days[year] = year_review.load_snapshot(year)['period']['days']
+            except (year_review.SnapshotUnavailable, KeyError, TypeError):
+                days[year] = 0      # 舊版本嘅檔：照列出嚟，但唔會揀做預設
+        return days
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx['year'] = kwargs.get('year')
+        ctx['years_json'] = json.dumps(kwargs.get('years') or [])
+        ctx['T'] = STRINGS[ctx['lang_code']]
+        return ctx
 
 
 class DetailsView(PlaneHistoryBaseMixin, TemplateView):

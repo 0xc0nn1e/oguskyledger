@@ -2808,3 +2808,569 @@ class RefreshStatsCacheCommandTests(SimpleTestCase):
         self.assertIn('統計 cache 已更新', out)
         self.assertIsInstance(error, CommandError)
         self.assertIn('稀客排行', str(error))
+
+
+def _year_pass(icao, first, *, minutes=5, flight='', operator=None, category='A3', alt=30000, gs=400,
+               origin=None, destination=None):
+    """一行 aircraft_passes（欄位次序 = year_review.PASS_COLUMNS）；first 係 ISO 字串。"""
+    last = (datetime.fromisoformat(first) + timedelta(minutes=minutes)).isoformat()
+    return (icao, flight, operator, category, first, last, alt, gs, origin, destination)
+
+
+class YearAggregatorTests(SimpleTestCase):
+    """年度回顧嘅聚合（純計算）。"""
+
+    REGISTRY = {
+        'aaa001': ('JA001A', '日本', 'B738', 'Air Alpha'),
+        'aaa002': ('JA002A', '日本', 'B738', ''),
+        'bbb001': ('N1BB', '美國', 'GLF6', ''),
+        'ccc001': ('C-GCCC', '加拿大', 'S61', ''),
+        'ae0001': ('00-0001', '美國', 'C17', ''),
+        'ddd001': ('', '', '', ''),
+    }
+
+    def _aggregate(self, days, **kwargs):
+        from tracking.services import year_review
+        aggregator = year_review.YearAggregator(2026, self.REGISTRY, {'BBB': 'Bravo Jets'})
+        for day, rows in days:
+            aggregator.add_day(day, rows)
+        return aggregator.result(**kwargs)
+
+    def test_冇資料回_None(self):
+        self.assertIsNone(self._aggregate([]))
+
+    def test_總數_每月_日曆_新出現(self):
+        got = self._aggregate([
+            ('2026-04-30', [_year_pass('aaa001', '2026-04-30T01:00:00+00:00'),
+                            _year_pass('aaa001', '2026-04-30T05:00:00+00:00'),
+                            _year_pass('aaa002', '2026-04-30T02:00:00+00:00')]),
+            ('2026-05-01', [_year_pass('aaa001', '2026-05-01T01:00:00+00:00'),
+                            _year_pass('bbb001', '2026-05-01T03:00:00+00:00')]),
+        ], first_day_by_icao={'aaa001': '2025-12-01', 'aaa002': '2026-04-30', 'bbb001': '2026-05-01'},
+            data_since='2025-12-01')
+        self.assertEqual(got['period'], {'from': '2026-04-30', 'to': '2026-05-01', 'days': 2,
+                                         'data_since': '2025-12-01', 'partial': False})
+        self.assertEqual(got['totals'], {'passes': 5, 'aircraft': 3, 'types': 2, 'airlines': 1, 'countries': 2,
+                                         'routes': 0})
+        # aaa001 舊年已經見過，唔算今年新出現
+        self.assertEqual(got['months'], [
+            {'month': '2026-04', 'passes': 3, 'aircraft': 2, 'days': 1, 'new_aircraft': 1},
+            {'month': '2026-05', 'passes': 2, 'aircraft': 2, 'days': 1, 'new_aircraft': 1}])
+        self.assertEqual(got['calendar'], [{'date': '2026-04-30', 'count': 3}, {'date': '2026-05-01', 'count': 2}])
+        self.assertEqual(got['busiest_days'][0], {'date': '2026-04-30', 'passes': 3, 'aircraft': 2})
+        # 架數打和：早嗰日先
+        self.assertEqual([d['date'] for d in got['most_aircraft_days']], ['2026-04-30', '2026-05-01'])
+        self.assertEqual(got['aircraft']['top'][0], {
+            'icao': 'aaa001', 'registration': 'JA001A', 'type': 'B738', 'airline': 'Air Alpha', 'country': '日本',
+            'passes': 3, 'days': 2})
+        self.assertEqual(got['countries']['top'], [{'name': '日本', 'aircraft': 2, 'passes': 4},
+                                                   {'name': '美國', 'aircraft': 1, 'passes': 1}])
+
+    def test_資料由年中開始就標明唔係成年(self):
+        got = self._aggregate([('2026-04-10', [_year_pass('aaa001', '2026-04-10T05:00:00+00:00')])],
+                              data_since='2026-04-10')
+        self.assertTrue(got['period']['partial'])
+
+    def test_時段用_JST_時間欄有唔同時區都計啱(self):
+        got = self._aggregate([('2026-05-02', [
+            _year_pass('aaa001', '2026-05-01T15:30:00+00:00'),      # JST 00:30
+            _year_pass('aaa001', '2026-05-02T08:10:00+09:00'),      # JST 08:10
+            _year_pass('aaa002', '2026-05-01T23:59:59.999999+00:00'),   # JST 08:59
+        ])])
+        self.assertEqual((got['hours'][0], got['hours'][8], sum(got['hours'])), (1, 2, 3))
+
+    def test_航空公司逐個_pass_定_pass_名先_registry_再到_callsign(self):
+        got = self._aggregate([('2026-05-01', [
+            _year_pass('aaa001', '2026-05-01T01:00:00+00:00', operator='Wet Lease Co'),    # pass 自己有名
+            _year_pass('aaa001', '2026-05-01T03:00:00+00:00', operator='(unknown)'),       # 佔位字 → registry
+            _year_pass('bbb001', '2026-05-01T04:00:00+00:00', flight='BBB12 '),            # 得 callsign
+            _year_pass('bbb001', '2026-05-01T06:00:00+00:00', flight='N1BB'),              # 乜都冇
+            _year_pass('ddd001', '2026-05-01T07:00:00+00:00', flight='ZZZ99'),             # 代號冇歷史名
+        ])])
+        self.assertEqual({a['name']: (a['passes'], a['aircraft']) for a in got['airlines']['top']},
+                         {'Wet Lease Co': (1, 1), 'Air Alpha': (1, 1), 'Bravo Jets': (1, 1)})
+        self.assertEqual(got['totals']['airlines'], 3)
+        self.assertEqual(got['quality'], {'airline_known_pct': 60.0, 'type_known_pct': 80.0, 'route_known_pct': 0.0})
+        # 機身顯示嘅公司：registry 有就用 registry，冇就用呢年最常見嗰個
+        top = {a['icao']: a['airline'] for a in got['aircraft']['top']}
+        self.assertEqual((top['aaa001'], top['bbb001'], top['ddd001']), ('Air Alpha', 'Bravo Jets', ''))
+
+    def test_航線要兩頭都有先計(self):
+        got = self._aggregate([('2026-05-01', [
+            _year_pass('aaa001', '2026-05-01T01:00:00+00:00', origin='Tokyo (HND)', destination='Sapporo (CTS)'),
+            _year_pass('aaa001', '2026-05-01T03:00:00+00:00', origin='Tokyo (HND)', destination='Sapporo (CTS)'),
+            _year_pass('aaa002', '2026-05-01T04:00:00+00:00', origin='Tokyo (HND)', destination=''),
+            _year_pass('aaa002', '2026-05-01T06:00:00+00:00', origin='Osaka (ITM)', destination='Tokyo (HND)'),
+        ])])
+        self.assertEqual(got['routes']['top'], [
+            {'from': 'Tokyo (HND)', 'to': 'Sapporo (CTS)', 'passes': 2},
+            {'from': 'Osaka (ITM)', 'to': 'Tokyo (HND)', 'passes': 1}])
+        self.assertEqual((got['totals']['routes'], got['quality']['route_known_pct']), (2, 75.0))
+
+    def test_紀錄_超過速度上限唔計_高度去到上限要標明_打和早嗰個先(self):
+        got = self._aggregate([
+            ('2026-05-01', [
+                _year_pass('aaa002', '2026-05-01T02:00:00+00:00', minutes=40, alt=41000, gs=520, flight='AAA2'),
+                _year_pass('aaa001', '2026-05-01T02:00:00+00:00', minutes=40, alt=41000, gs=950),   # 速度係雜訊
+                _year_pass('bbb001', '2026-05-01T09:00:00+00:00', minutes=90, alt=None, gs=None),
+            ]),
+            ('2026-05-02', [_year_pass('ccc001', '2026-05-02T01:00:00+00:00', alt=41000, gs=520)]),
+        ])
+        records = got['records']
+        # 最快：950 kt 嗰個唔計；520 kt 兩個打和，早嗰個（aaa002）贏
+        self.assertEqual((records['fastest']['icao'], records['fastest']['gs_kt'], records['fastest']['date'],
+                          records['fastest']['flight']), ('aaa002', 520.0, '2026-05-01', 'AAA2'))
+        # 最高：同一刻兩架打和 → icao 細嗰個
+        self.assertEqual((records['highest']['icao'], records['highest']['alt_ft'], records['highest']['alt_capped']),
+                         ('aaa001', 41000, False))
+        self.assertEqual((records['longest']['icao'], records['longest']['seconds']), ('bbb001', 5400))
+        # 全年第一架：同一個時間就 icao 細嗰個
+        self.assertEqual((records['first_pass']['icao'], records['first_pass']['at']),
+                         ('aaa001', '2026-05-01T02:00:00+00:00'))
+
+    def test_最高等於記錄上限就標_alt_capped_超過上限當雜訊(self):
+        from src import feed_filters
+        cap = feed_filters.ALT_BARO_RANGE[1]
+        got = self._aggregate([('2026-05-01', [
+            _year_pass('aaa001', '2026-05-01T02:00:00+00:00', alt=cap),
+            _year_pass('aaa002', '2026-05-01T03:00:00+00:00', alt=cap + 5000),
+        ])])
+        self.assertEqual((got['records']['highest']['icao'], got['records']['highest']['alt_ft'],
+                          got['records']['highest']['alt_capped']), ('aaa001', cap, True))
+
+    def test_只見過一次嘅機_同款機愈少愈稀有_近期先(self):
+        got = self._aggregate([
+            ('2026-05-01', [_year_pass('aaa001', '2026-05-01T01:00:00+00:00'),     # B738 有兩架
+                            _year_pass('ccc001', '2026-05-01T02:00:00+00:00'),     # S61 得一架
+                            _year_pass('ddd001', '2026-05-01T03:00:00+00:00')]),   # 冇註冊號：唔入榜
+            ('2026-06-01', [_year_pass('aaa002', '2026-06-01T01:00:00+00:00'),
+                            _year_pass('aaa002', '2026-06-01T05:00:00+00:00'),     # 兩次：唔係「一次」
+                            _year_pass('bbb001', '2026-06-01T02:00:00+00:00')]),   # GLF6 得一架，日子近啲
+        ])
+        self.assertEqual(got['aircraft']['once'], {'one_pass': 4, 'one_day': 5})
+        self.assertEqual([(a['icao'], a['date'], a['type_airframes']) for a in got['aircraft']['rare']],
+                         [('bbb001', '2026-06-01', 1), ('ccc001', '2026-05-01', 1), ('aaa001', '2026-05-01', 2)])
+
+    def test_稀有機型同航空公司_班次少先_附例子(self):
+        got = self._aggregate([
+            ('2026-05-01', [_year_pass('aaa001', '2026-05-01T01:00:00+00:00'),
+                            _year_pass('aaa002', '2026-05-01T02:00:00+00:00', operator='Air Alpha'),
+                            _year_pass('ccc001', '2026-05-01T03:00:00+00:00', operator='Heli Co')]),
+            ('2026-06-01', [_year_pass('bbb001', '2026-06-01T01:00:00+00:00', flight='BBB7')]),
+        ])
+        self.assertEqual([(t['name'], t['passes'], t['aircraft'], t['example']['icao'], t['example']['date'])
+                          for t in got['types']['rare']],
+                         [('GLF6', 1, 1, 'bbb001', '2026-06-01'), ('S61', 1, 1, 'ccc001', '2026-05-01'),
+                          ('B738', 2, 2, 'aaa001', '2026-05-01')])
+        self.assertEqual(got['types']['once'], 2)
+        self.assertEqual([(a['name'], a['passes']) for a in got['airlines']['rare']],
+                         [('Bravo Jets', 1), ('Heli Co', 1), ('Air Alpha', 2)])
+        self.assertEqual(got['airlines']['rare'][0]['example'],
+                         {'icao': 'bbb001', 'registration': 'N1BB', 'type': 'GLF6', 'date': '2026-06-01'})
+        self.assertEqual(got['airlines']['once'], 2)
+        self.assertEqual(got['types']['top'][0], {'name': 'B738', 'passes': 2, 'aircraft': 2})
+
+    def test_美軍同直升機(self):
+        got = self._aggregate([
+            ('2026-05-01', [_year_pass('ae0001', '2026-05-01T01:00:00+00:00'),
+                            _year_pass('ae0001', '2026-05-01T04:00:00+00:00'),
+                            _year_pass('ccc001', '2026-05-01T02:00:00+00:00', category='A7'),
+                            _year_pass('ddd001', '2026-05-01T03:00:00+00:00', category='A7')]),
+            ('2026-05-02', [_year_pass('ccc001', '2026-05-02T02:00:00+00:00', category='A7'),
+                            _year_pass('bbb001', '2026-05-02T03:00:00+00:00', category='A7')]),
+        ])
+        self.assertEqual((got['military']['aircraft'], got['military']['passes']), (1, 2))
+        self.assertEqual(got['military']['top'], [{'icao': 'ae0001', 'registration': '00-0001', 'type': 'C17',
+                                                   'airline': '', 'country': '美國', 'passes': 2, 'days': 1}])
+        # 最多直升機嗰日打和：早嗰日
+        self.assertEqual(got['helicopters'], {'aircraft': 3, 'passes': 4,
+                                              'best_day': {'date': '2026-05-01', 'aircraft': 2}})
+
+    def test_冇直升機冇軍機都出得(self):
+        got = self._aggregate([('2026-05-01', [_year_pass('aaa001', '2026-05-01T01:00:00+00:00')])])
+        self.assertEqual(got['helicopters'], {'aircraft': 0, 'passes': 0, 'best_day': None})
+        self.assertEqual(got['military'], {'aircraft': 0, 'passes': 0, 'top': []})
+
+
+class YearStateTests(SimpleTestCase):
+    def test_今年照計_翌年頭七日仲重算_之後定稿(self):
+        from datetime import date
+
+        from tracking.services import year_review
+        self.assertEqual(year_review.year_state(2026, date(2025, 12, 31)), 'future')
+        self.assertEqual(year_review.year_state(2026, date(2026, 1, 1)), 'running')
+        self.assertEqual(year_review.year_state(2026, date(2026, 12, 31)), 'running')
+        self.assertEqual(year_review.year_state(2026, date(2027, 1, 1)), 'settling')
+        self.assertEqual(year_review.year_state(2026, date(2027, 1, 7)), 'settling')
+        self.assertEqual(year_review.year_state(2026, date(2027, 1, 8)), 'closed')
+        self.assertEqual(year_review.year_state(2026, date(2030, 6, 1)), 'closed')
+
+    def test_預設年份_新年頭唔好跳去得幾日資料嗰年(self):
+        from tracking.services import year_review
+        self.assertEqual(year_review.default_year({2026: 257, 2027: 3}), 2026)
+        self.assertEqual(year_review.default_year({2026: 257, 2027: 30}), 2027)
+        self.assertEqual(year_review.default_year({2026: 12}), 2026)       # 全部唔夠就揀最新
+        self.assertEqual(year_review.default_year({2026: 12, 2027: 2}), 2027)
+        self.assertIsNone(year_review.default_year({}))
+
+
+class YearRangeTests(SimpleTestCase):
+    """年度回顧嘅「最遠距離」：唔可以掂接收機真座標，亦唔可以俾一粒爛座標變成紀錄。"""
+
+    RX = {'lat': 12.3412345, 'lon': 45.6787654}   # 亂作嘅座標（唔係日本）
+    CENTRE = (12.35, 45.70)                        # 化整到 0.05° 格
+
+    @staticmethod
+    def _ts(text):
+        return datetime.fromisoformat(text).timestamp()
+
+    def test_圓心係化整咗嘅位置_冇設定就冇(self):
+        from tracking.services import year_review
+        with self.settings(PLANE_HISTORY={'receiver': self.RX}):
+            centre = year_review.public_centre()
+        self.assertAlmostEqual(centre[0], self.CENTRE[0])
+        self.assertAlmostEqual(centre[1], self.CENTRE[1])
+        for config in ({}, {'receiver': {}}, {'receiver': {'lat': 12.3}}):
+            with self.settings(PLANE_HISTORY=config):
+                self.assertIsNone(year_review.public_centre())
+
+    def test_要有相鄰嘅點佐證先計(self):
+        from tracking.services import year_review
+        t0 = self._ts('2026-10-03T03:00:00+00:00')
+        points = [
+            (t0, 'aaa001', 12.35, 46.70, 'AAA1 '), (t0 + 30, 'aaa001', 12.35, 46.73, 'AAA1 '),   # 正常航跡
+            (t0, 'bbb001', 12.35, 48.40, ''),                                                    # 單獨一點
+            (t0, 'ccc001', 12.35, 48.90, ''), (t0 + 30, 'ccc001', 12.35, 50.40, ''),             # 鄰點超出上限
+            (t0, 'ddd001', 12.35, 48.00, ''), (t0 + 10, 'ddd001', 12.35, 49.00, ''),             # 10 秒飛 100 km
+            (t0, 'eee001', 12.35, 48.20, ''), (t0 + 1300, 'eee001', 12.35, 48.21, ''),           # 隔得太耐
+            (t0, 'fff001', 12.35, 50.60, ''), (t0 + 30, 'fff001', 12.35, 50.63, ''),             # 兩點都超出上限
+        ]
+        got = year_review.summarise_positions(points, self.CENTRE)
+        self.assertEqual(list(got), ['2026-10-03'])
+        expected = year_review._haversine_km(12.35, 45.70, 12.35, 46.73)
+        self.assertEqual(got['2026-10-03'], {'km': round(expected, 3), 'icao': 'aaa001', 'flight': 'AAA1'})
+
+    def test_相鄰兩點其中一邊合理就得(self):
+        from tracking.services import year_review
+        t0 = self._ts('2026-10-03T03:00:00+00:00')
+        # 前一點係跳咗位嘅雜訊，後一點正常 → 中間嗰點照計
+        points = [(t0, 'aaa001', 12.35, 49.00, ''), (t0 + 10, 'aaa001', 12.35, 47.00, ''),
+                  (t0 + 40, 'aaa001', 12.35, 47.03, '')]
+        got = year_review.summarise_positions(points, self.CENTRE)
+        self.assertEqual(got['2026-10-03']['km'], round(year_review._haversine_km(12.35, 45.70, 12.35, 47.03), 3))
+
+    def test_按_JST_日分(self):
+        from tracking.services import year_review
+        points = [(self._ts('2026-10-03T14:59:50+00:00'), 'aaa001', 12.35, 46.70, ''),
+                  (self._ts('2026-10-03T15:00:10+00:00'), 'aaa001', 12.35, 46.72, '')]
+        got = year_review.summarise_positions(points, self.CENTRE)
+        self.assertEqual(sorted(got), ['2026-10-03', '2026-10-04'])
+
+    @staticmethod
+    def _archive(directory, day, rows):
+        path = Path(directory) / f'sightings-{day}.jsonl.gz'
+        with gzip.open(path, 'wt', encoding='utf-8') as fh:
+            for seen_at, icao, lat, lon in rows:
+                fh.write(json.dumps({'id': 1, 'seen_at': seen_at, 'icao': icao, 'flight': 'TST1 ', 'lat': lat,
+                                     'lon': lon, 'raw_json': '{}'}) + '\n')
+        return path
+
+    def _block(self, tmp, **kwargs):
+        from tracking.services import year_review
+        identity = lambda icao: {'icao': icao, 'registration': 'JA001A', 'type': 'B738', 'airline': '',   # noqa: E731
+                                 'country': '日本'}
+        with mock.patch.object(year_review, 'RANGE_CACHE_PATH', Path(tmp) / 'out' / 'range-cache.json'):
+            return year_review.range_block(2026, kwargs.pop('through', '2026-12-31'), identity,
+                                           archive_dir=Path(tmp), **kwargs)
+
+    def test_出到去嘅距離由化整咗嘅位置計_整數_冇座標(self):
+        from tracking.services import year_review
+        with tempfile.TemporaryDirectory() as tmp:
+            self._archive(tmp, '2026-10-03', [
+                ('2026-10-03T03:00:00.000000+00:00', 'aaa001', 12.35, 47.70),
+                ('2026-10-03T03:00:30.000000+00:00', 'aaa001', 12.35, 47.73),
+                ('2026-10-03T04:00:00.000000+00:00', 'bbb001', None, None),          # 冇座標嘅行
+            ])
+            self._archive(tmp, '2026-11-20', [
+                ('2026-11-20T03:00:00.000000+00:00', 'bbb001', 12.35, 46.20),
+                ('2026-11-20T03:00:30.000000+00:00', 'bbb001', 12.35, 46.23),
+            ])
+            self._archive(tmp, '2026-12-30', [                                        # through 之後：唔計
+                ('2026-12-30T03:00:00.000000+00:00', 'aaa001', 12.35, 48.70),
+                ('2026-12-30T03:00:30.000000+00:00', 'aaa001', 12.35, 48.73),
+            ])
+            with self.settings(PLANE_HISTORY={'receiver': self.RX}):
+                block = self._block(tmp, through='2026-12-23')
+            cache_text = (Path(tmp) / 'out' / 'range-cache.json').read_text(encoding='utf-8')
+        from_rounded = year_review._haversine_km(12.35, 45.70, 12.35, 47.73)
+        from_true = year_review._haversine_km(self.RX['lat'], self.RX['lon'], 12.35, 47.73)
+        self.assertNotEqual(round(from_rounded), round(from_true))      # 呢個 test 分得出兩種計法
+        self.assertEqual(block['farthest'], {'icao': 'aaa001', 'registration': 'JA001A', 'type': 'B738',
+                                             'airline': '', 'country': '日本', 'flight': 'TST1',
+                                             'date': '2026-10-03', 'km': round(from_rounded)})
+        self.assertIsInstance(block['farthest']['km'], int)
+        self.assertEqual(block['coverage'], {'from': '2026-10-03', 'to': '2026-11-20', 'days': 2})
+        self.assertEqual([m['month'] for m in block['monthly']], ['2026-10', '2026-11'])
+        self.assertTrue(all(isinstance(m['km'], int) for m in block['monthly']))
+        for text in (json.dumps(block), cache_text):
+            for secret in ('"lat"', '"lon"', '12.34', '45.67', 'bearing'):
+                self.assertNotIn(secret, text)
+
+    def test_冇接收機位置或者冇點就話冇(self):
+        from tracking.services import year_review
+        with tempfile.TemporaryDirectory() as tmp:
+            self._archive(tmp, '2026-10-03', [('2026-10-03T03:00:00.000000+00:00', 'aaa001', 12.35, 47.70)])
+            with self.settings(PLANE_HISTORY={}), \
+                    mock.patch.object(year_review, 'range_days') as range_days:
+                self.assertEqual(self._block(tmp), {'available': False, 'reason': 'no_receiver_position'})
+            range_days.assert_not_called()
+            with self.settings(PLANE_HISTORY={'receiver': self.RX}):
+                self.assertEqual(self._block(tmp), {'available': False, 'reason': 'no_points'})   # 單獨一點
+
+    def test_存檔逐日_cache_檔案或者圓心變咗先重讀(self):
+        from tracking.services import year_review
+        rows = [('2026-10-03T03:00:00.000000+00:00', 'aaa001', 12.35, 47.70),
+                ('2026-10-03T03:00:30.000000+00:00', 'aaa001', 12.35, 47.73)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(year_review, 'iter_archive_positions',
+                                  wraps=year_review.iter_archive_positions) as reader:
+            self._archive(tmp, '2026-10-03', rows)
+            with self.settings(PLANE_HISTORY={'receiver': self.RX}):
+                first = self._block(tmp)
+                self.assertEqual(reader.call_count, 1)
+                self.assertEqual(self._block(tmp), first)
+                self.assertEqual(reader.call_count, 1)              # 冇變：唔使再讀
+                self._archive(tmp, '2026-10-04', [(s.replace('10-03', '10-04'), i, la, lo) for s, i, la, lo in rows])
+                self.assertEqual(self._block(tmp)['coverage']['days'], 2)
+                self.assertEqual(reader.call_count, 2)              # 淨係讀新嗰日
+            with self.settings(PLANE_HISTORY={'receiver': {'lat': 12.61, 'lon': 45.68}}):
+                self._block(tmp)
+            self.assertEqual(reader.call_count, 4)                  # 圓心唔同：全部重計
+
+
+class _YearCursor:
+    """`build_snapshot` 用到嘅幾條 SQL 嘅假 cursor。"""
+
+    def __init__(self, passes_by_day, registry, prefixes=()):
+        self.passes_by_day, self.registry, self.prefixes = passes_by_day, registry, list(prefixes)
+        self.rows, self.executed = [], []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        days = sorted(self.passes_by_day)
+        if 'FROM aircraft_registry_cache' in sql:
+            self.rows = self.registry
+        elif 'FROM callsign_operators' in sql:
+            self.rows = self.prefixes
+        elif 'SELECT MIN(pass_date)' in sql:
+            self.rows = [(days[0] if days else None,)]
+        elif 'SELECT DISTINCT pass_date' in sql:
+            self.rows = [(d,) for d in days if params[0] <= d <= params[1]]
+        elif 'WHERE pass_date = %s' in sql:
+            self.rows = self.passes_by_day[params[0]]
+        elif 'GROUP BY icao' in sql:
+            first = {}
+            for day in days:
+                for row in self.passes_by_day[day]:
+                    first.setdefault(row[0], day)
+            self.rows = list(first.items())
+        else:
+            raise AssertionError(f'未預計嘅 SQL：{sql}')
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0]
+
+
+class YearSnapshotTests(SimpleTestCase):
+    REGISTRY = [('aaa001', 'JA001A', '日本', 'b738', 'Air Alpha'), ('bbb001', None, '-', None, '(unknown)')]
+
+    def _build(self, passes_by_day, year=2026, **kwargs):
+        from tracking.services import year_review
+        cursor = _YearCursor(passes_by_day, self.REGISTRY, [('BBB', 'Bravo Jets')])
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        with mock.patch.object(year_review, 'connection', connection), \
+                mock.patch.object(year_review, 'range_block',
+                                  return_value={'available': False, 'reason': 'no_points'}) as range_block:
+            snapshot = year_review.build_snapshot(year, **kwargs)
+        return snapshot, cursor, range_block
+
+    def test_計到尋日為止_逐日一條_SQL(self):
+        from datetime import date
+
+        from tracking.services import year_review
+        passes = {
+            '2025-12-31': [_year_pass('aaa001', '2025-12-31T01:00:00+00:00')],
+            '2026-12-22': [_year_pass('aaa001', '2026-12-22T01:00:00+00:00'),
+                           _year_pass('bbb001', '2026-12-22T02:00:00+00:00', flight='BBB1')],
+            '2026-12-23': [_year_pass('aaa001', '2026-12-23T01:00:00+00:00')],
+            '2026-12-24': [_year_pass('aaa001', '2026-12-24T01:00:00+00:00')],     # 今日未完：唔計
+        }
+        snapshot, cursor, range_block = self._build(passes, today=date(2026, 12, 24))
+        self.assertEqual((snapshot['version'], snapshot['year'], snapshot['final']),
+                         (year_review.SNAPSHOT_VERSION, 2026, False))
+        self.assertEqual(snapshot['period'], {'from': '2026-12-22', 'to': '2026-12-23', 'days': 2,
+                                              'data_since': '2025-12-31', 'partial': False})
+        self.assertEqual(snapshot['totals']['passes'], 3)
+        # registry：機型轉大楷、佔位字當冇；bbb001 靠 callsign 歷史名
+        self.assertEqual(snapshot['aircraft']['top'][0]['type'], 'B738')
+        self.assertEqual({a['name'] for a in snapshot['airlines']['top']}, {'Air Alpha', 'Bravo Jets'})
+        # aaa001 舊年已經見過：唔算新出現
+        self.assertEqual(snapshot['months'][0]['new_aircraft'], 1)
+        self.assertEqual(snapshot['range'], {'available': False, 'reason': 'no_points'})
+        self.assertEqual(range_block.call_args.args[:2], (2026, '2026-12-23'))
+        day_queries = [params for sql, params in cursor.executed if 'WHERE pass_date = %s' in sql]
+        self.assertEqual(day_queries, [['2026-12-22'], ['2026-12-23']])
+        for sql, _ in cursor.executed:
+            self.assertNotIn('?', sql)
+        json.dumps(snapshot)        # 寫得落 JSON
+
+    def test_舊年計足全年_未有完整一日就冇(self):
+        from datetime import date
+        passes = {'2026-12-31': [_year_pass('aaa001', '2026-12-31T01:00:00+00:00')],
+                  '2027-01-01': [_year_pass('aaa001', '2027-01-01T01:00:00+00:00')]}
+        snapshot, _, _ = self._build(passes, today=date(2027, 1, 9), final=True)
+        self.assertEqual((snapshot['period']['to'], snapshot['final']), ('2026-12-31', True))
+        snapshot, cursor, _ = self._build(passes, year=2027, today=date(2027, 1, 1))
+        self.assertIsNone(snapshot)
+        self.assertEqual(cursor.executed, [])
+        snapshot, _, _ = self._build({'2025-12-31': passes['2026-12-31']}, today=date(2026, 3, 1))
+        self.assertIsNone(snapshot)         # 嗰年完全冇 pass
+
+    @contextlib.contextmanager
+    def _year_dir(self):
+        from tracking.services import year_review
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(year_review, 'YEAR_DIR', Path(tmp)), \
+                mock.patch.dict(year_review._CACHES, clear=True):
+            yield Path(tmp)
+
+    def test_已計年份只認四位數字嘅檔(self):
+        from tracking.services import year_review
+        with self._year_dir() as directory:
+            self.assertEqual(year_review.available_years(), [])
+            for name in ('2027.json', '2026.json', 'range-cache.json', '.2026-abc.tmp', '20260.json', 'notes.txt'):
+                (directory / name).write_text('{}', encoding='utf-8')
+            self.assertEqual(year_review.available_years(), [2026, 2027])
+        with mock.patch.object(year_review, 'YEAR_DIR', Path('/nonexistent/year-review')):
+            self.assertEqual(year_review.available_years(), [])
+
+    def test_讀檔_未計或者版本年份唔啱就係未準備好(self):
+        from tracking.services import json_snapshot, year_review
+        with self._year_dir() as directory:
+            with self.assertRaises(year_review.SnapshotUnavailable):
+                year_review.load_snapshot(2026)
+            good = {'version': year_review.SNAPSHOT_VERSION, 'year': 2026, 'period': {'days': 257}}
+            json_snapshot.write_json_atomic(directory / '2026.json', good)
+            self.assertEqual(year_review.load_snapshot('2026'), good)
+            json_snapshot.write_json_atomic(directory / '2027.json', {**good, 'version': 0, 'year': 2027})
+            json_snapshot.write_json_atomic(directory / '2028.json', good)      # 入面寫嘅年份唔啱
+            for year in (2027, 2028):
+                with self.assertRaises(year_review.SnapshotUnavailable):
+                    year_review.load_snapshot(year)
+
+    def test_定稿之後唔再重算_force_先重算(self):
+        from datetime import date
+
+        from tracking.services import year_review
+
+        def snapshot(year, *, today, final, archive_dir):
+            return {'version': year_review.SNAPSHOT_VERSION, 'year': year, 'final': final, 'duration_seconds': 0.5,
+                    'period': {'days': 257}, 'totals': {'passes': 1000}, 'range': {'available': True}}
+
+        with self._year_dir() as directory, \
+                mock.patch.object(year_review, 'build_snapshot', side_effect=snapshot) as build:
+            self.assertEqual(year_review.refresh_year(2027, today=date(2026, 12, 24)),
+                             {'year': 2027, 'action': 'no_data'})
+            build.assert_not_called()
+            running = year_review.refresh_year(2026, today=date(2026, 12, 24))
+            self.assertEqual(running, {'year': 2026, 'action': 'refreshed', 'duration_seconds': 0.5, 'days': 257,
+                                       'passes': 1000, 'range': 'ok'})
+            self.assertIs(json.loads((directory / '2026.json').read_text())['final'], False)
+            # 翌年頭七日仲係每日重算，未定稿
+            self.assertEqual(year_review.refresh_year(2026, today=date(2027, 1, 7))['action'], 'refreshed')
+            self.assertEqual(year_review.refresh_year(2026, today=date(2027, 1, 8))['action'], 'frozen')
+            self.assertIs(year_review.load_snapshot(2026)['final'], True)
+            calls = build.call_count
+            self.assertEqual(year_review.refresh_year(2026, today=date(2027, 1, 9)),
+                             {'year': 2026, 'action': 'skipped_final'})
+            self.assertEqual(build.call_count, calls)
+            self.assertEqual(year_review.refresh_year(2026, today=date(2027, 1, 9), force=True)['action'], 'frozen')
+            self.assertEqual(build.call_count, calls + 1)
+            self.assertEqual(sorted(p.name for p in directory.iterdir()), ['2026.json'])     # 暫存檔冇留低
+
+    def test_冇資料唔寫檔_逐年由最早嗰年計到今年(self):
+        from datetime import date
+
+        from tracking.services import year_review
+        with self._year_dir() as directory, mock.patch.object(year_review, 'build_snapshot', return_value=None):
+            self.assertEqual(year_review.refresh_year(2026, today=date(2026, 12, 24)),
+                             {'year': 2026, 'action': 'no_data'})
+            self.assertEqual(list(directory.iterdir()), [])
+        cursor = mock.MagicMock()
+        cursor.fetchone.return_value = ('2025-11-03',)
+        connection = mock.MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with mock.patch.object(year_review, 'connection', connection), \
+                mock.patch.object(year_review, 'refresh_year', side_effect=lambda year, **kw: year) as refresh:
+            self.assertEqual(year_review.refresh_due_years(today=date(2027, 1, 2), force=True), [2025, 2026, 2027])
+            self.assertEqual(refresh.call_args.kwargs, {'force': True, 'today': date(2027, 1, 2),
+                                                        'archive_dir': None})
+            cursor.fetchone.return_value = (None,)
+            self.assertEqual(year_review.refresh_due_years(today=date(2027, 1, 2)), [])
+
+
+class YearReviewCommandTests(SimpleTestCase):
+    def test_refresh_year_review_逐年出一行_JSON(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django.db import DatabaseError
+
+        from tracking.management.commands import refresh_year_review as command
+        out = StringIO()
+        with mock.patch.object(command.year_review, 'refresh_due_years',
+                               return_value=[{'year': 2026, 'action': 'refreshed', 'range': '冇'}]) as due, \
+                mock.patch.object(command.year_review, 'refresh_year',
+                                  return_value={'year': 2025, 'action': 'frozen'}) as one:
+            call_command('refresh_year_review', stdout=out)
+            due.assert_called_once_with(force=False, archive_dir=None)
+            one.assert_not_called()
+            call_command('refresh_year_review', '--year', '2025', '--force', '--archive-dir', '/tmp/a', stdout=out)
+            one.assert_called_once_with(2025, force=True, archive_dir='/tmp/a')
+        lines = out.getvalue().splitlines()
+        self.assertEqual([json.loads(line)['year'] for line in lines], [2026, 2025])
+        self.assertIn('冇', lines[0])            # 中文唔好變 \\uXXXX
+        with mock.patch.object(command.year_review, 'refresh_due_years', side_effect=DatabaseError('timed out')), \
+                self.assertRaises(CommandError) as ctx:
+            call_command('refresh_year_review', stdout=StringIO())
+        self.assertIn('年度回顧', str(ctx.exception))
+
+    def test_daily_maintenance_有年度回顧呢步_失敗就回非零(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        from tracking.management.commands import daily_maintenance as command
+        out = StringIO()
+        with mock.patch.object(command.year_review, 'refresh_due_years',
+                               return_value=[{'year': 2026, 'action': 'refreshed'}]) as due:
+            call_command('daily_maintenance', '--only', 'year', stdout=out)
+            due.assert_called_once_with()
+            call_command('daily_maintenance', '--only', 'rotate', stdout=StringIO())
+            due.assert_called_once_with()           # 其他 --only 唔會掂年度回顧
+        event = json.loads(out.getvalue())
+        self.assertEqual((event['event'], event['year'], event['action']), ('year_review', 2026, 'refreshed'))
+        out = StringIO()
+        with mock.patch.object(command.year_review, 'refresh_due_years', side_effect=OSError('disk full')), \
+                self.assertRaises(CommandError) as ctx:
+            call_command('daily_maintenance', '--only', 'year', stdout=out)
+        self.assertIn('年度回顧', str(ctx.exception))
+        self.assertEqual(json.loads(out.getvalue())['event'], 'year_review_failed')

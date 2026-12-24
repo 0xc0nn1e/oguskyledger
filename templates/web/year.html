@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{% if year %}{{ year }} {% endif %}{{ T.year_title|default:"年度回顧 · plane-history" }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/stats.css' %}">
+<link rel="stylesheet" href="{% static 'css/year.css' %}">
+{% endblock %}
+
+{% comment %}
+  年度回顧：資料係每日預先計好嘅 JSON（/api/year/<年>），呢頁純 client-side render（static/js/year.js）。
+  背景雷達用 base.html 預設嗰個（radar.js），唔使 override radar_bg。
+{% endcomment %}
+{% block content %}
+  <h2 class="year-heading" id="year-heading"></h2>
+  <p class="page-subtitle">
+    <span id="year-note"></span>
+    <span class="stats-updated" id="year-updated" hidden></span>
+  </p>
+  <nav class="year-switch" id="year-switch" hidden></nav>
+  <div class="loading" id="year-status"></div>
+
+  <div id="year-body" hidden>
+    <section class="summary year-summary" id="year-tiles"></section>
+
+    <section class="panel">
+      <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-records"></span></div>
+      <div class="panel-body"><div class="records" id="year-records"></div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-months"></span></div>
+      <div class="panel-body"><div class="hist hist-months" id="year-months"></div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-calendar"></span></div>
+      <div class="panel-body" style="overflow-x:auto"><div class="calendar-wrap" id="year-calendar"></div></div>
+    </section>
+
+    <div class="row-2col">
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-top-aircraft"></span></div>
+        <div class="panel-body"><div class="top10 year-ac" id="year-top-aircraft"></div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-rare-aircraft"></span></div>
+        <div class="panel-body" style="overflow-x:auto">
+          <div class="mil-sum" id="year-once-sum"></div>
+          <div id="year-rare-aircraft"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="row-2col">
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-top-types"></span></div>
+        <div class="panel-body"><div class="top10" id="year-top-types"></div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-rare-types"></span></div>
+        <div class="panel-body" style="overflow-x:auto">
+          <div class="mil-sum" id="year-once-types"></div>
+          <div id="year-rare-types"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="row-2col">
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-top-airlines"></span></div>
+        <div class="panel-body"><div class="top10" id="year-top-airlines"></div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-rare-airlines"></span></div>
+        <div class="panel-body" style="overflow-x:auto">
+          <div class="mil-sum" id="year-once-airlines"></div>
+          <div id="year-rare-airlines"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="row-2col">
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-routes"></span></div>
+        <div class="panel-body"><div class="top10" id="year-top-routes"></div></div>
+      </section>
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-countries"></span></div>
+        <div class="panel-body"><div class="top10" id="year-top-countries"></div></div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-hours"></span></div>
+      <div class="panel-body"><div class="hist hist24" id="year-hours"></div></div>
+    </section>
+
+    <div class="row-2col">
+      {% comment %} 美軍：判定係 ICAO hex 區段（tracking/services/military.py），所以標題唔寫泛稱「軍機」。 {% endcomment %}
+      <section class="panel">
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-mil"></span></div>
+        <div class="panel-body">
+          <div class="mil-sum" id="year-mil-sum"></div>
+          <div class="top10 year-ac" id="year-mil"></div>
+        </div>
+      </section>
+      {% comment %} 接收距離：有位置資料先出（range.available）。數字由化整咗嘅位置計，睇 year_review.py。 {% endcomment %}
+      <section class="panel" id="year-range-panel" hidden>
+        <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-range"></span></div>
+        <div class="panel-body">
+          <div class="mil-sum" id="year-range-sum"></div>
+          <div class="hist hist-range" id="year-range"></div>
+          <p class="year-foot" id="year-range-cov"></p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-notes"></span></div>
+      <div class="panel-body"><ul class="year-notes" id="year-notes"></ul></div>
+    </section>
+  </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  const YEAR = {{ year|default:"null" }};
+  const YEARS = {{ years_json|default:"[]"|safe }};
+  function setTxt(id, key) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = T[key] || '';
+  }
+  setTxt('hdr-records', 'year_hdr_records');
+  setTxt('hdr-months', 'year_hdr_months');
+  setTxt('hdr-calendar', 'year_hdr_calendar');
+  setTxt('hdr-top-aircraft', 'year_hdr_top_aircraft');
+  setTxt('hdr-rare-aircraft', 'year_hdr_rare_aircraft');
+  setTxt('hdr-top-types', 'year_hdr_top_types');
+  setTxt('hdr-rare-types', 'year_hdr_rare_types');
+  setTxt('hdr-top-airlines', 'year_hdr_top_airlines');
+  setTxt('hdr-rare-airlines', 'year_hdr_rare_airlines');
+  setTxt('hdr-routes', 'year_hdr_routes');
+  setTxt('hdr-countries', 'year_hdr_countries');
+  setTxt('hdr-hours', 'year_hdr_hours');
+  setTxt('hdr-mil', 'year_hdr_mil');
+  setTxt('hdr-range', 'year_hdr_range');
+  setTxt('hdr-notes', 'year_hdr_notes');
+  setTxt('year-status', 'loading');
+</script>
+<script type="module" src="{% static 'js/year.js' %}"></script>
+{% endblock %}

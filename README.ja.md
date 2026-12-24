@@ -69,6 +69,7 @@ push.connie.hk (HMAC)
 - **緊急スコーク push**：機体が 2 回続けて（約 1 分）7500 / 7600 / 7700 を出していれば push を送信。map を開いていなくても届く（地図の表示は従来どおり）。同じ機体・同じコードは 6 時間に 1 回まで。on/off は同じく `/push-rules/` の「システム通知」
 - **「初飛来」push**：機種・航空会社コード（コールサイン先頭 3 文字）・機体を初めて受信したときに 1 機につき 1 通送信。例：「★ 第一次見（新航空公司、新註冊號）· PEX32G | VQ-BXG | FA8X | Pelican Express | 百慕達」。3 種類それぞれにスイッチあり（`/push-rules/` の「システム通知」）：新機種と新しい航空会社は初期設定オン、新しい登録番号は 1 日に数機あるため初期設定オフ。記録は `first_seen` テーブル（過去分は `manage.py seed_first_seen` で作成）。コールサインの打ち間違い（機体がすでに別の会社のもの）は新しい航空会社として扱わない
 - **毎日の珍客ランキング**：トップページに「本日の珍客」リスト（`/api/rare`、直近 14 日分を選択可）。機体・機種・航空会社・登録国が過去に何日見られたかで珍しさを採点し、少ないほど高得点。新機種・新しい航空会社は必ず上位に来る。`refresh_stats_cache` が毎時事前計算し（`tracking/services/rare_ranking.py`）、web は `data/rare-ranking.json` を読むだけ
+- **年間まとめ**：`/year/<年>/`（`/year/` は最新の年へ移動）で 1 年分を 1 ページに集約：便数・機体数・機種・運航会社・登録国の合計、最も忙しかった日、機体数が最多の日、最高高度・最速・最長滞在・最遠距離、月別の便数、年間カレンダー、よく来る機体と珍しい機体／機種／運航会社、路線と登録国の TOP 10、時間帯別、米軍機。`daily_maintenance` が毎日事前計算し（`tracking/services/year_review.py`）、web は `data/year-review/<年>.json` を読むだけ。最遠距離は `data/raw-archive/` の位置から計算し、公開版カバレッジ図と同じく 0.05° グリッドに丸めた位置だけを使う。公開するのは整数 km のみで、方位も座標も出さない
 - **Feed watchdog**：15 分ごとに `MAX(sightings_raw.seen_at)` を check、1 時間以上 update が無ければ DB / tar1090 のどちらが落ちたか push alert。同じ job で pass の遅れ、バックアップ、raw アーカイブ、統計 cache、ディスク容量、backfill job、サイトの 500 / ログインロック、ギャップ補完のセルフチェックも監視（下の `healthcheck_alert` を参照）
 - MySQL に書き込み
 - macOS launchd で自動実行
@@ -145,7 +146,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | `/api/stats` + `/api/discover` の永続 snapshot と毎日の珍客ランキング（`/api/rare`）を事前計算 | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ + VRS 航路／航空会社名の更新 | 毎日 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ + VRS 航路／航空会社名の更新 + 年間まとめ | 毎日 04:30 |
 
 `ingest_pipeline` 内の sequence：
 
@@ -182,7 +183,8 @@ done
 - `manage.py build_passes`：20 分 gap で passes 集計；同時に `callsign_routes`（VRS）と `aircraft_route_snapshots`（FR24）で per-pass FROM / TO を復元
 - `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。そのほか個別に監視（それぞれ独自の dedup）：pass が raw より 1 時間以上遅れている、chromium process の溜まり、gunicorn worker timeout、バックアップの期限切れ（`backup.dir` / `backup.external_marker`。どちらも未設定なら週 1 回通知）、raw アーカイブの 1 日以上の遅れ、統計 cache が 3 時間以上更新されない、ディスク容量（マシンと MySQL container 内）、backfill job が 30 分間 1 回も完走しない、`data/django-app.log` に新しい 500 やログインロック、ギャップ補完セルフチェックの連続失敗
 - `manage.py refresh_stats_cache`：`/api/stats` と `/api/discover` の永続 JSON snapshot をバックグラウンドで事前計算し、`data/stats-cache.json` へアトミックに書き込み（計算失敗時は旧ファイルを保持）。続けて直近 14 日分の珍客ランキングを計算し `data/rare-ranking.json` へ書き込む。2 つは独立しており、片方が失敗してももう片方は更新される。`--only stats` / `--only rare` で片方だけ実行
-- `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）、最後に VRS から `callsign_routes` と `callsign_operators` を更新。`--only rotate` / `--only backup` / `--only vrs` でどれか一つだけ実行
+- `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）、続けて VRS から `callsign_routes` と `callsign_operators` を更新、最後に年間まとめを再計算。`--only rotate` / `--only backup` / `--only vrs` / `--only year` でどれか一つだけ実行
+- `manage.py refresh_year_review`：年間まとめを計算して `data/year-review/<年>.json` に書き込む（データのある最初の年から今年まで。今年は前日分まで）。年が終わると翌年 1 月 8 日以降はその年を確定とし、毎日の再計算をやめる。過去データを補完した後に再計算したいときは `--force`。`--year 2026` で 1 年分だけ計算
 - `manage.py import_vrs_routes`：[VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）を `data/vrs-standing-data/` に sparse clone／更新し、`callsign_routes` を再構築：受信機から 400 km 以内を通る航路だけを残し、複数区間の航路は受信機に一番近い区間を選び、空港名は「都市 (IATA)」（都市名は FR24 の旧データの表記に合わせる）。同じ実行で `callsign_operators`（callsign の符号 → 航空会社名。名前の選び方は `src/vrs_lookup.py`）も再構築する。`--backfill-passes` で VRS に航路がある過去の pass を VRS に置き換え（元の値は先に `data/route-backfill-*.jsonl.gz` へ書き出す）、`--backfill-operators` で航空会社名の無い過去の pass を補完（元の値は `data/operator-backfill-*.jsonl.gz` へ）、`--no-fetch` はネットに出ない、`--dry-run` は件数を数えるだけ
 - `manage.py normalise_countries`：`aircraft_registry_cache` と `aircraft_passes` の国名を中国語に統一（対照表は `src/country_names.py`）。デフォルトはプレビューのみで、`--apply` で書き込む。変更前の値は先に `data/country-fix-*.jsonl.gz` へ書き出す。登録記号の無い機体は ICAO ブロックから国を推定しない（ほとんどがノイズか設定ミスのトランスポンダ）
 - `manage.py seed_first_seen`：`aircraft_passes` と registry から `first_seen` テーブルを作成（機体・機種・航空会社コードごとの初受信記録。「初飛来」push が何が新しいかを判断するのに使う）。既定はプレビューのみ、`--apply` で書き込み。何度実行しても不足分だけ追加
@@ -202,6 +204,7 @@ done
 - `data/.healthcheck_state.json`：feed watchdog の dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` の毎時統計 snapshot（`refresh_stats_cache` が書き、web request は読むだけ）
 - `data/rare-ranking.json`：直近 14 日分の毎日の珍客ランキング（`refresh_stats_cache` が書き、`/api/rare` は読むだけ）
+- `data/year-review/<年>.json`：年間まとめ（`daily_maintenance` が書き、`/api/year/<年>` は読むだけ）。同じディレクトリの `range-cache.json` は日ごとの最遠距離の内部 cache で、配信しない
 - `data/login-throttle/`：ログイン失敗の回数（ファイル cache、gunicorn の worker 間で共有）
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：ギャップ補完と受信機ページ照会の状態
 - MySQL：`127.0.0.1:3308`（`compose.yaml` の `plane-history-mysql-1`、データは Docker volume `plane-history_mysql-data`）、DB `plane_history`（connection info は `src/config.json`）
@@ -229,7 +232,7 @@ gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
 
 `web.plist` が gunicorn `:8765` を起動（`0.0.0.0` bind、LAN からも到達可。worker / log 形式は `gunicorn.conf.py`）。`http://127.0.0.1:8765/` または LAN `http://192.168.x.x:8765/` を開く。
 
-ページ：`/`（トップ）、`/details`（検索 / filter / sort）、`/stats`（統計 + ロングウィンドウ発見）、`/map`（リアルタイム地図）、`/aircraft/<hex>/`（単機履歴）、`/about`（About / システム健康）、`/admin/`（Django admin、readonly tracking / editable registry cache）。3 言語切替（繁体中文 / 日本語 / 英語）。
+ページ：`/`（トップ）、`/details`（検索 / filter / sort）、`/stats`（統計 + ロングウィンドウ発見）、`/year/<年>/`（年間まとめ）、`/map`（リアルタイム地図）、`/aircraft/<hex>/`（単機履歴）、`/about`（About / システム健康）、`/admin/`（Django admin、readonly tracking / editable registry cache）。3 言語切替（繁体中文 / 日本語 / 英語）。
 
 JSON API：
 - `/api/stats`：毎時 snapshot の統計データ（7 日 / 24h histogram、heatmap、top 10、記録、カレンダー、コンパス、速度分布、peak alt、busiest hour）
@@ -237,6 +240,7 @@ JSON API：
 - 両方とも `data/stats-cache.json` を**読むだけ**で、request 内で重い SQL は走らせない。snapshot 未生成 / バージョン不一致なら 503 `stats_cache_unavailable`、成功時は `X-Stats-Cache-Generated-At` header 付き（フロントが snapshot 時刻表示に使用）
 - `/api/stats` のカバレッジ図（`coverage`）は、未ログインには公開版（中心を 0.05° グリッドに丸めたもの）を返し、受信機の実座標で計算したものはログイン時のみ
 - `/api/rare?day=YYYY-MM-DD`：指定した JST 日の珍客ランキング（上位 20 機、スコア・バッジ・各項目が過去に見られた日数つき）。`data/rare-ranking.json` を**読むだけ**。snapshot 未生成なら 503 `rare_ranking_unavailable`、最古の日より前または今日より後の日付は 404 `out_of_range`（`available_from` / `available_to` つき）、範囲内で未計算の日は `pending: true`。成功時は `X-Rare-Ranking-Generated-At` header を付ける
+- `/api/year/<年>`：その年の年間まとめ。`data/year-review/<年>.json` を**読むだけ**。未計算なら 404 `year_review_unavailable`、成功時は `X-Year-Review-Generated-At` header を付ける。`final: true` はその年が確定済みという意味
 - `/api/live`：tar1090 リアルタイム機体（地図用、registry enrichment 含む、1 秒 TTL cache）
 - `/api/aircraft?icao=`：単機履歴（registry + passes 集計、per-pass FROM / TO 含む）
 - `/api/aircraft/track?icao=&from=&to=`：単一 pass の sightings_raw 軌跡（alt + gs profile chart 用）。`from` / `to` は必須で、タイムゾーン付き、最長 12 時間。未ログインは訪問者 IP ごとにレート制限（60 回／分、2000 回／日）

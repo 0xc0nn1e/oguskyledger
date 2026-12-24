@@ -21,6 +21,8 @@ def _aircraft_legacy_redirect(request):
 urlpatterns = [
     path('', views.HomeView.as_view(), name='home'),
     path('stats/', views.StatsView.as_view(), name='stats'),
+    path('year/', views.YearReviewView.as_view(), name='year-index'),
+    path('year/<int:year>/', views.YearReviewView.as_view(), name='year-review'),
     path('details/', views.DetailsView.as_view(), name='details'),
     path('map/', views.MapView.as_view(), name='map'),
     path('about/', views.AboutView.as_view(), name='about'),

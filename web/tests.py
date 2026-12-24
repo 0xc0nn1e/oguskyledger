@@ -552,3 +552,103 @@ class HomeRareRankingTests(SimpleTestCase):
         for lang in ('hk', 'jp', 'en'):
             for key in sorted(keys):
                 self.assertTrue(STRINGS[lang].get(key), (lang, key))
+
+
+class YearReviewPageTests(SimpleTestCase):
+    """年度回顧頁：URL、預設年份、template／JS／三語字串要夾得埋。"""
+
+    def _view(self, path, years, days=None, **kwargs):
+        from web import views
+
+        def load(year):
+            if days is None or year not in days:
+                raise views.year_review.SnapshotUnavailable('未生成')
+            return {'period': {'days': days[year]}}
+
+        request = RequestFactory().get(path)
+        request.user = mock.Mock(is_authenticated=False)
+        with mock.patch.object(views.year_review, 'available_years', return_value=years), \
+                mock.patch.object(views.year_review, 'load_snapshot', side_effect=load), \
+                mock.patch.object(views.TemplateView, 'get', return_value=HttpResponse('page')) as render:
+            response = views.YearReviewView.as_view()(request, **kwargs)
+        return response, render
+
+    def test_URL(self):
+        from django.urls import Resolver404, resolve
+        self.assertEqual(resolve('/year/').url_name, 'year-index')
+        match = resolve('/year/2026/')
+        self.assertEqual((match.url_name, match.kwargs), ('year-review', {'year': 2026}))
+        for bad in ('/year/abc/', '/year/2026/x/'):
+            with self.subTest(path=bad), self.assertRaises(Resolver404):
+                resolve(bad)
+
+    def test_冇講邊年就跳去最新一個夠資料嘅年(self):
+        response, render = self._view('/year/', [2026, 2027], {2026: 257, 2027: 3})
+        self.assertEqual((response.status_code, response['Location']), (302, '/year/2026/'))
+        render.assert_not_called()
+        response, _ = self._view('/year/', [2026, 2027], {2026: 257, 2027: 40})
+        self.assertEqual(response['Location'], '/year/2027/')
+        # 讀唔到（例如舊版本嘅檔）嘅年份唔會揀做預設
+        response, _ = self._view('/year/', [2026, 2027], {2026: 257})
+        self.assertEqual(response['Location'], '/year/2026/')
+
+    def test_未計嘅年份_404_一年都未計好照出頁(self):
+        from django.http import Http404
+        with self.assertRaises(Http404):
+            self._view('/year/2025/', [2026], {2026: 257}, year=2025)
+        response, render = self._view('/year/', [])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(render.call_args.kwargs, {'year': None, 'years': []})
+        response, render = self._view('/year/2026/', [2026], {2026: 257}, year=2026)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(render.call_args.kwargs, {'year': 2026, 'years': [2026]})
+
+    def test_context_帶年份同可揀嘅年份(self):
+        from web import views
+        request = RequestFactory().get('/year/2026/')
+        request.COOKIES['lang'] = 'en'
+        view = views.YearReviewView()
+        view.setup(request, year=2026)
+        with mock.patch.object(views.SiteConfig, 'load', return_value=mock.Mock(page_size=50)):
+            ctx = view.get_context_data(year=2026, years=[2026, 2027])
+        self.assertEqual((ctx['year'], ctx['years_json'], ctx['lang_code']), (2026, '[2026, 2027]', 'en'))
+        self.assertEqual(ctx['T']['year_heading'], '{y} IN REVIEW')
+
+    def test_template_有_JS_要用嘅每個元素(self):
+        import re
+        source = get_template('web/year.html').template.source
+        script = (settings.BASE_DIR / 'static' / 'js' / 'year.js').read_text(encoding='utf-8')
+        self.assertIn('fetch(`/api/year/${YEAR}`)', script)
+        self.assertIn("{% static 'js/year.js' %}", source)
+        self.assertIn("{% static 'css/year.css' %}", source)
+        ids = set(re.findall(r"\$\('([\w-]+)'\)", script))
+        ids |= set(re.findall(r"(?:bars|table|renderTop|renderAircraftList)\('([\w-]+)'", script))
+        self.assertGreaterEqual(len(ids), 25)
+        for element_id in sorted(ids):
+            self.assertIn(f'id="{element_id}"', source, element_id)
+        self.assertIn('id="year-body" hidden', source)
+        self.assertIn('id="year-range-panel" hidden', source)      # 有位置資料先顯示
+
+    def test_用到嘅字串三語都有_佔位符一致(self):
+        import re
+
+        from web._legacy_strings import STRINGS
+        source = get_template('web/year.html').template.source
+        script = (settings.BASE_DIR / 'static' / 'js' / 'year.js').read_text(encoding='utf-8')
+        keys = set(re.findall(r'\bT\.(\w+)', script)) | set(re.findall(r"tpl\('(\w+)'", script))
+        keys |= set(re.findall(r"setTxt\('[\w-]+', '(\w+)'\)", source)) | {'year_title', 'nav_year'}
+        self.assertGreaterEqual(len([k for k in keys if k.startswith('year_')]), 50)
+        for key in sorted(keys):
+            shapes = set()
+            for lang in ('hk', 'jp', 'en'):
+                value = STRINGS[lang].get(key)
+                self.assertTrue(value, (lang, key))
+                shapes.add(tuple(sorted(re.findall(r'\{(\w+)\}', value))) if isinstance(value, str) else len(value))
+            self.assertEqual(len(shapes), 1, key)
+        # 冇用到嘅 year_ 字串唔好留
+        unused = {k for k in STRINGS['hk'] if k.startswith('year_')} - keys
+        self.assertEqual(unused, set())
+
+    def test_nav_有年度回顧(self):
+        source = get_template('base.html').template.source
+        self.assertIn('<a href="/year/">${esc(T.nav_year || \'YEAR\')}</a>', source)

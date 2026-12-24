@@ -199,3 +199,33 @@ class RareApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.data, {'error': 'out_of_range', 'available_from': '2026-12-11',
                                          'available_to': '2026-12-24'})
+
+
+class YearReviewApiTests(SimpleTestCase):
+    """`/api/year/<年>`：只讀每日預先計好嘅年度回顧。"""
+
+    def _get(self, **patch):
+        with mock.patch.object(views.year_review_service, 'load_snapshot', **patch) as load:
+            response = views.year_review(RequestFactory().get('/api/year/2026'), year=2026)
+        return response, load
+
+    def test_正常回成份回顧同生成時間(self):
+        snapshot = {'version': 1, 'year': 2026, 'generated_at': '2026-12-24T19:31:00+00:00',
+                    'totals': {'passes': 437694}}
+        response, load = self._get(return_value=snapshot)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, snapshot)
+        self.assertEqual(response['X-Year-Review-Generated-At'], '2026-12-24T19:31:00+00:00')
+        load.assert_called_once_with(2026)
+
+    def test_未計好回_404(self):
+        response, _ = self._get(side_effect=views.year_review_service.SnapshotUnavailable('未生成'))
+        self.assertEqual((response.status_code, response.data), (404, {'error': 'year_review_unavailable'}))
+
+    def test_URL_淨係收數字年份(self):
+        from django.urls import Resolver404, resolve
+        match = resolve('/api/year/2026')
+        self.assertEqual((match.url_name, match.kwargs), ('api-year', {'year': 2026}))
+        for bad in ('/api/year/abc', '/api/year/', '/api/year/2026/extra'):
+            with self.subTest(path=bad), self.assertRaises(Resolver404):
+                resolve(bad)

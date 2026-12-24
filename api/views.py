@@ -24,6 +24,7 @@ from rest_framework.throttling import AnonRateThrottle
 from notifications.models import PushRule
 from src.jst_dates import jst_day_utc_bounds
 from tracking.services import queries, rare_ranking
+from tracking.services import year_review as year_review_service
 from tracking.services.stats_cache import (
     StatsCacheUnavailable,
     get_exact_coverage,
@@ -146,6 +147,18 @@ def rare(request):
                          'available_to': e.available_to}, status=404)
     response = Response(payload)
     response['X-Rare-Ranking-Generated-At'] = payload['generated_at']
+    return response
+
+
+@api_view(['GET'])
+def year_review(request, year):
+    """/api/year/<年>：年度回顧，只讀每日預先計好嘅 JSON。"""
+    try:
+        snapshot = year_review_service.load_snapshot(year)
+    except year_review_service.SnapshotUnavailable:
+        return Response({'error': 'year_review_unavailable'}, status=404)
+    response = Response(snapshot)
+    response['X-Year-Review-Generated-At'] = snapshot.get('generated_at', '')
     return response
 
 

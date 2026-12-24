@@ -15,6 +15,7 @@ urlpatterns = [
     path('stats', views.stats, name='api-stats'),
     path('discover', views.discover, name='api-discover'),
     path('rare', views.rare, name='api-rare'),
+    path('year/<int:year>', views.year_review, name='api-year'),
     path('live', views.live, name='api-live'),
     path('aircraft', views.aircraft, name='api-aircraft'),
     path('aircraft/passes', views.aircraft_passes, name='api-aircraft-passes'),
