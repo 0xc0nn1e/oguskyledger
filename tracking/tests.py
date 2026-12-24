@@ -486,6 +486,22 @@ class PipelineOrderTests(SimpleTestCase):
         self.assertLess(names.index('archive_raw.py'), names.index('prune_raw.py'))
 
 
+class VrsCloneTests(SimpleTestCase):
+    def test_舊_clone_都會補返新加嘅_sparse_path(self):
+        from tracking.services import route_import
+        for needed in ('routes/schema-01', 'airports/schema-01', 'aircraft/schema-01', 'airlines/schema-01'):
+            self.assertIn(needed, route_import.SPARSE_PATHS)
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'clone'
+            (target / '.git').mkdir(parents=True)      # 當已經有 clone
+            with mock.patch.object(route_import, '_git') as git:
+                route_import.fetch(target)
+        calls = [c.args[0] for c in git.call_args_list]
+        self.assertEqual(calls, ['fetch', 'reset', 'sparse-checkout'])
+        self.assertEqual(git.call_args_list[-1].args[:2] + git.call_args_list[-1].args[2:],
+                         ('sparse-checkout', 'set', *route_import.SPARSE_PATHS))
+
+
 class HeliCoolingTests(SimpleTestCase):
     def test_送到先起_cooldown_送唔到只係隔一陣再試(self):
         from tracking.management.commands.ingest_pipeline import heli_cooling

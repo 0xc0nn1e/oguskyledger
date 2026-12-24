@@ -3,6 +3,8 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from db import connect, dict_cursor, column_set
+from vrs_lookup import CLONE_DIR, aircraft_row, operator_name
+from vrs_routes import normalise_callsign
 
 OPERATOR_RULES = [
     (r'^ANA', 'All Nippon Airways', '日本'),
@@ -50,7 +52,9 @@ if 'operator_country' not in columns:
 since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec='microseconds')
 cur.execute(
     '''
-    SELECT s.icao, COALESCE(MAX(s.flight), '') AS flight
+    SELECT s.icao, COALESCE(MAX(s.flight), '') AS flight,
+           COALESCE(MAX(c.operator), '') AS operator,
+           COALESCE(MAX(c.operator_country), '') AS operator_country
     FROM sightings_raw s
     LEFT JOIN aircraft_registry_cache c ON c.icao = s.icao
     WHERE s.seen_at >= %s
@@ -63,13 +67,39 @@ cur.execute(
 )
 rows = cur.fetchall()
 
+# callsign 代號 → 航空公司名（callsign_operators，`manage.py import_vrs_routes` 每日重建）。
+# FR24 查唔到之後，上面 13 條寫死規則以外嘅公司靠呢張表補；揀名規則睇 vrs_lookup.py。
+# 表未建（未 migrate）就當冇，照用寫死規則。
+operator_table = {}
+cur.execute("SHOW TABLES LIKE 'callsign_operators'")
+if cur.fetchone():
+    cur.execute('SELECT designator, name, source FROM callsign_operators')
+    operator_table = {r['designator']: (r['name'], r['source']) for r in cur.fetchall()}
+cur.execute("SHOW TABLES LIKE 'callsign_routes'")
+has_routes_table = cur.fetchone() is not None
+
+
+def has_route(flight):
+    key = normalise_callsign(flight)
+    if not key or not has_routes_table:
+        return False
+    cur.execute('SELECT 1 AS hit FROM callsign_routes WHERE callsign = %s', (key,))
+    return cur.fetchone() is not None
+
+
 now = datetime.now(timezone.utc).isoformat()
 updated = 0
 for r in rows:
     icao = r['icao']
     flight = (r['flight'] or '').strip()
     operator, op_country = infer_operator(flight)
+    if operator is None and not r['operator'] and operator_table:
+        operator, _ = operator_name(operator_table, flight, has_route(flight),
+                                    aircraft_row(CLONE_DIR, icao))
     if operator is None:
+        continue
+    # 冇嘢可以補就唔好寫：已經有 operator、今次又冇國家可以加嘅機，每分鐘都會返嚟呢度
+    if r['operator'] and (r['operator_country'] or not op_country):
         continue
 
     cur.execute('SELECT country FROM aircraft_registry_cache WHERE icao = %s', (icao,))
@@ -79,17 +109,17 @@ for r in rows:
     cur.execute(
         '''
         INSERT INTO aircraft_registry_cache (icao, registration, country, lookup_source, last_lookup_at, operator, operator_country)
-        VALUES (%s, NULL, %s, 'operator-infer', %s, %s, %s)
+        VALUES (%s, NULL, %s, 'operator-infer', %s, %s, %s) AS new
         ON DUPLICATE KEY UPDATE
           -- 現有值優先：browser backfill 嘅 operator 係權威來源，
           -- prefix infer 淨係准補空位，唔准覆寫
-          operator = COALESCE(NULLIF(aircraft_registry_cache.operator, ''), VALUES(operator)),
-          operator_country = COALESCE(NULLIF(aircraft_registry_cache.operator_country, ''), VALUES(operator_country)),
+          operator = COALESCE(NULLIF(aircraft_registry_cache.operator, ''), new.operator),
+          operator_country = COALESCE(NULLIF(aircraft_registry_cache.operator_country, ''), new.operator_country),
           country = CASE
-            WHEN VALUES(operator_country) IN ('香港') THEN VALUES(operator_country)
-            ELSE COALESCE(aircraft_registry_cache.country, VALUES(country))
+            WHEN new.operator_country IN ('香港') THEN new.operator_country
+            ELSE COALESCE(aircraft_registry_cache.country, new.country)
           END,
-          last_lookup_at = VALUES(last_lookup_at)
+          last_lookup_at = new.last_lookup_at
         ''',
         (icao, existing_country or op_country or '未知', now, operator, op_country)
     )

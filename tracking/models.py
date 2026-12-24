@@ -112,3 +112,22 @@ class CallsignRoute(models.Model):
 
     def __str__(self):
         return f'{self.callsign} {self.from_airport}>{self.to_airport}'
+
+
+class CallsignOperator(models.Model):
+    """`callsign_operators`：callsign 頭三個字母（ICAO 代號）→ 航空公司名，每日重建（`import_vrs_routes`）。
+
+    `enrich_operator` 用佢補 registry 嘅 operator（FR24 2026-05 之後查唔到）。
+    source：`history` = 我哋歷史一向嘅寫法；`vrs` = VRS airlines 個名，用嘅時候要有旁證。
+    規則睇 `src/vrs_lookup.py`。
+    """
+
+    designator = models.CharField(max_length=3, primary_key=True)   # 例如 ANA
+    name = models.CharField(max_length=255)
+    source = models.CharField(max_length=16)
+
+    class Meta:
+        db_table = 'callsign_operators'
+
+    def __str__(self):
+        return f'{self.designator} {self.name}'

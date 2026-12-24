@@ -13,12 +13,12 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError
 
-from tracking.services import maintenance, route_import
+from tracking.services import maintenance, operator_import, route_import
 
 
 class Command(BaseCommand):
     help = ('每日維護：data/ log rotation、MySQL 備份去 backup.dir（未設定就跳過）、'
-            '由 VRS standing-data 更新 callsign_routes。')
+            '由 VRS standing-data 更新 callsign_routes 同 callsign_operators。')
 
     def add_arguments(self, parser):
         parser.add_argument('--only', choices=('rotate', 'backup', 'vrs'), help='淨係做其中一樣')
@@ -48,6 +48,13 @@ class Command(BaseCommand):
             except (route_import.RouteImportError, DatabaseError) as e:
                 self._emit('vrs_routes_failed', {'error': str(e)})
                 errors.append(f'VRS 航線：{e}')
+            # 航空公司名（callsign_operators）用同一個 clone；航線失敗都照試，clone 多數仲喺度
+            try:
+                result, _ = operator_import.import_operators()
+                self._emit('vrs_operators', result)
+            except (route_import.RouteImportError, DatabaseError) as e:
+                self._emit('vrs_operators_failed', {'error': str(e)})
+                errors.append(f'VRS 航空公司：{e}')
         if errors:
             raise CommandError('；'.join(errors))
 

@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from db import connect, column_set
 from fr24_cooldown import Fr24Cooldown
+from lookup_attempts import LookupAttempts
 from notifier import send_push
 from push_rules import (ensure_push_log, ensure_push_rules, load_enabled_rules,
                         log_push, match_rule, push_label)
@@ -21,6 +22,14 @@ fr24_cooldown = Fr24Cooldown(BASE / 'data' / '.fr24-cooldown')
 _CFG = json.loads((BASE / 'src' / 'config.json').read_text())
 _parts = urlsplit(_CFG['source']['aircraft_json_url'])
 URL = f'{_parts.scheme}://{_parts.netloc}/?icao={{}}'
+
+# FR24 由 2026-05-27 起一律回 403，之後每 30 分鐘冷卻完又撞一次（一日約 50 次）。
+# 預設完全唔查 FR24；想試返就喺 config.json 加 "fr24": {"enabled": true}。
+# 熄咗之後呢個 job 淨係由接收機頁面補登記 / 國家 / 機型；航空公司由 enrich_operator 補，
+# 航線由 callsign_routes（VRS）補。
+FR24_ENABLED = bool((_CFG.get('fr24') or {}).get('enabled'))
+# 查極都查唔齊嘅機隔耐啲先再查（見 lookup_attempts.py）
+attempts = LookupAttempts(BASE / 'data' / '.reg-lookup-attempts.json')
 
 JST = timezone(timedelta(hours=9))
 
@@ -128,6 +137,11 @@ rows = cur.fetchall()
 hexes = [r[0].lower() for r in rows]
 # 登記、國家、機型靠接收機頁面補；其餘欄位淨係 FR24 補得到。
 needs_receiver = {r[0].lower() for r in rows if r[1]}
+if not FR24_ENABLED:
+    # 淨係缺 FR24 欄位（operator / fr24_id / 航線）嘅機，開接收機頁面都補唔到嘢
+    hexes = [h for h in hexes if h in needs_receiver]
+waiting_retry = sum(1 for h in hexes if h in needs_receiver and not attempts.due(h))
+hexes = [h for h in hexes if h not in needs_receiver or attempts.due(h)]
 updated = 0
 checked = 0
 errors = 0
@@ -139,8 +153,15 @@ consecutive_errors = 0
 start = datetime.now(timezone.utc).isoformat()
 log_line({'event': 'start', 'count': len(hexes), 'at': start})
 remaining = fr24_cooldown.remaining_seconds()
-if remaining:
+if FR24_ENABLED and remaining:
     log_line({'event': 'fr24_cooldown_active', 'remaining_seconds': remaining})
+if not hexes:
+    # 冇嘢要查就唔好起 Chromium（以前每 3 分鐘照起一次，一日成個幾鐘）
+    conn.close()
+    log_line({'event': 'done', 'checked': 0, 'updated': 0, 'errors': 0, 'skipped_fr24_only': 0,
+              'waiting_retry': waiting_retry, 'remaining_without_reg': None,
+              'at': datetime.now(timezone.utc).isoformat()})
+    sys.exit(0)
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     page = browser.new_page()
@@ -156,6 +177,8 @@ with sync_playwright() as p:
             page.wait_for_timeout(1800)
             reg = page.locator('#selected_registration').inner_text().strip()
             country = page.locator('#selected_country').inner_text().strip()
+            if hex in needs_receiver:
+                attempts.record(hex)
             aircraft_type = ''
             type_desc = ''
             fr24_id = None
@@ -198,7 +221,7 @@ with sync_playwright() as p:
             # goto timeout 會拋 exception，page 一定要喺 finally 閂返，
             # 否則每次 error 漏一個 renderer process，堆落去會食爆 RAM
             search_page = None
-            if not fr24_cooldown.remaining_seconds():
+            if FR24_ENABLED and not fr24_cooldown.remaining_seconds():
                 try:
                     search_page = browser.new_page()
                     open_fr24(search_page, f'https://www.flightradar24.com/v1/search/web/find?query={hex.upper()}&limit=50')
@@ -219,7 +242,7 @@ with sync_playwright() as p:
                             search_page.close()
                         except Exception:
                             pass
-            if reg and reg != 'n/a' and not fr24_cooldown.remaining_seconds():
+            if FR24_ENABLED and reg and reg != 'n/a' and not fr24_cooldown.remaining_seconds():
                 fr24_page = None
                 try:
                     fr24_page = browser.new_page()
@@ -393,6 +416,7 @@ with sync_playwright() as p:
                 break
     browser.close()
 conn.commit()
+attempts.save()
 start_utc, end_utc = jst_today_utc_range()
 cur.execute(
     """
@@ -416,5 +440,6 @@ cur.execute(
 remaining = cur.fetchone()[0]
 conn.close()
 log_line({'event': 'done', 'checked': checked, 'updated': updated, 'errors': errors,
-          'skipped_fr24_only': skipped_fr24_only, 'remaining_without_reg': remaining,
+          'skipped_fr24_only': skipped_fr24_only, 'waiting_retry': waiting_retry,
+          'remaining_without_reg': remaining,
           'at': datetime.now(timezone.utc).isoformat()})

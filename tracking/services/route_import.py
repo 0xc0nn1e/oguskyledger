@@ -23,7 +23,8 @@ from src import vrs_routes
 from tracking.models import CallsignRoute
 
 REPO_URL = 'https://github.com/vradarserver/standing-data.git'
-SPARSE_PATHS = ('routes/schema-01', 'airports/schema-01')
+# aircraft / airlines 係 2026-12 加：補登記同航空公司名（src/vrs_lookup.py）
+SPARSE_PATHS = ('routes/schema-01', 'airports/schema-01', 'aircraft/schema-01', 'airlines/schema-01')
 GIT_TIMEOUT = 600
 # 新資料少過舊表一半就當 VRS 嗰邊出事，唔覆寫：一個壞 commit 唔可以洗走成張表
 MIN_KEEP_RATIO = 0.5
@@ -52,15 +53,16 @@ def _git(*args, cwd=None):
 
 
 def fetch(target):
-    """冇 clone 就 sparse clone（只攞 routes 同 airports），有就換到最新一個 commit。"""
+    """冇 clone 就 sparse clone（只攞 SPARSE_PATHS），有就換到最新一個 commit。"""
     if not (target / '.git').is_dir():
         target.parent.mkdir(parents=True, exist_ok=True)
         _git('clone', '--quiet', '--depth', '1', '--filter=blob:none', '--sparse',
              REPO_URL, str(target))
-        _git('sparse-checkout', 'set', *SPARSE_PATHS, cwd=target)
     else:
         _git('fetch', '--quiet', '--depth', '1', 'origin', 'main', cwd=target)
         _git('reset', '--quiet', '--hard', 'FETCH_HEAD', cwd=target)
+    # 每次都 set 一次：舊 clone 得 routes 同 airports，SPARSE_PATHS 加咗嘢要補返
+    _git('sparse-checkout', 'set', *SPARSE_PATHS, cwd=target)
 
 
 def head(target):
