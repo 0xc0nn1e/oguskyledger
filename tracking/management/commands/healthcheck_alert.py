@@ -9,7 +9,12 @@ Diagnose 兩條 path：
   - chromium headless process 堆積
   - gunicorn WORKER TIMEOUT（有 request hang 爆 --timeout）
   - 備份（config 有 backup.dir 先查）：目錄唔見、未有備份、最新一份超過 36 小時
+  - 部機以外嘅備份（config 有 backup.external_marker 先查）：太耐冇成功；兩樣都冇設定就每星期提一次
   - raw 存檔（src/raw_archive.py）：未存檔超過 1 日（prune 會停咗刪，raw 喺 MySQL 積）
+  - 統計 cache（data/stats-cache.json）：唔見咗、版本唔啱、超過 3 小時冇更新
+  - 磁碟空間：部機，同 MySQL container 入面
+  - backfill job：30 分鐘冇一轉行得完，或者連續幾轉全部查詢失敗
+  - 網站 log（data/django-app.log）：新嘅 500、登入錯太多次俾鎖
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
@@ -23,11 +28,12 @@ State 存喺 data/.healthcheck_state.json。launchd 用 StartInterval=900（15 �
 """
 
 import json
+import shutil
 import subprocess
 import threading
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from django.conf import settings
@@ -36,7 +42,7 @@ from django.db import DatabaseError, connection
 
 from src import raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
-from tracking.services import maintenance
+from tracking.services import maintenance, stats_cache
 
 
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
@@ -55,6 +61,34 @@ BACKUP_PROBE_SECONDS = 10
 # 超過 1 日。存檔停咗 prune 就唔刪，唔會失資料，但 raw 會喺 MySQL 一路積（約 8 MB／日）。
 ARCHIVE_MAX_PENDING_DAYS = 1
 ARCHIVE_DEDUP_HOURS = 24
+# 呢個 job 每 15 分鐘一轉。上次行同今次相隔超過兩轉 = 部機熄過 / 未登入 / 瞓咗；啱啱返嚟嗰轉
+# 其他 job（RunAtLoad）可能仲未行完第一次，「太耐冇更新」嗰類 check 等下一轉先做，費事一開機就嗌。
+RUN_INTERVAL_SECONDS = 900
+RESUME_GRACE_SECONDS = 600
+# 統計 cache 每小時重算一次；3 小時冇更新 = 最少連續漏咗兩次
+STATS_CACHE_MAX_AGE_HOURS = 3
+STATS_CACHE_DEDUP_HOURS = 6
+# 磁碟：部機（data/ 所在）同 MySQL container 入面（Docker VM 自己一個磁碟，同部機分開計）
+DISK_MIN_FREE_GB = 20
+MYSQL_DISK_MIN_FREE_GB = 5
+DISK_DEDUP_HOURS = 24
+DOCKER_PROBE_SECONDS = 10
+# backfill 每 3 分鐘一轉，每轉最尾寫一行 done；30 分鐘冇 done = 連續 10 轉行唔完
+BACKFILL_LOG = Path(settings.BASE_DIR) / 'data' / 'browser_bulk_backfill.log'
+BACKFILL_TAIL_BYTES = 256 * 1024
+BACKFILL_MAX_SILENCE_MIN = 30
+BACKFILL_FAIL_WINDOW_MIN = 120
+BACKFILL_FAIL_MIN_RUNS = 3
+BACKFILL_DEDUP_HOURS = 6
+# 部機以外嘅備份：成個都冇設定就每星期提一次（唔係故障，係提醒）
+EXTERNAL_BACKUP_DEDUP_HOURS = 24
+NO_BACKUP_DEDUP_HOURS = 24 * 7
+# 網站 log（planehistory/jsonlog.py 寫嘅 JSON lines）：500 係事件，短 dedup；撞密碼一日提一次
+APP_LOG = Path(settings.BASE_DIR) / 'data' / 'django-app.log'
+APP_ERROR_DEDUP_HOURS = 1
+LOGIN_LOCK_DEDUP_HOURS = 24
+LOGIN_LOCK_LOGGER = 'web.login_throttle'
+JST = timezone(timedelta(hours=9))
 
 
 def _read_state():
@@ -242,6 +276,198 @@ def _archive_check(now):
     return _archive_problem(oldest, archived, now)
 
 
+def _just_resumed(state, now_t):
+    """記低今次行嘅時間；回 True 即係啱啱由停頓返嚟（或者第一次行），仲喺寬限期入面。"""
+    last = state.get('last_run_at')
+    if last is None or now_t - last > 2 * RUN_INTERVAL_SECONDS + 60:
+        state['resumed_at'] = now_t
+    state['last_run_at'] = now_t
+    return now_t - state.get('resumed_at', now_t) < RESUME_GRACE_SECONDS
+
+
+def _stats_cache_problem(path, now):
+    """統計 cache 有冇問題：唔見咗 / 讀唔到 / 版本唔啱（/api/stats 會回 503）/ 太耐冇更新。"""
+    try:
+        snapshot = json.loads(Path(path).read_text(encoding='utf-8'))
+        generated = datetime.fromisoformat(snapshot['generated_at'])
+    except FileNotFoundError:
+        return '統計 cache 檔唔見咗，/api/stats 回緊 503 · 行 manage.py refresh_stats_cache'
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return f'統計 cache 讀唔到（{type(e).__name__}），/api/stats 回緊 503 · 行 manage.py refresh_stats_cache'
+    if snapshot.get('version') != stats_cache.CACHE_VERSION:
+        return (f"統計 cache 版本唔啱（檔 v{snapshot.get('version')}，code 要 v{stats_cache.CACHE_VERSION}），"
+                '/api/stats 回緊 503 · 行 manage.py refresh_stats_cache')
+    age_h = (now - generated).total_seconds() / 3600
+    if age_h > STATS_CACHE_MAX_AGE_HOURS:
+        return f'統計 cache 已經 {age_h:.0f} 小時冇更新，/stats 顯示緊舊數 · 睇 data/django-stats-cache.err'
+    return None
+
+
+def _disk_problem(free_bytes, min_free_gb, label):
+    """剩餘空間少過門檻就回問題描述。free_bytes 係 None（量唔到）當冇事，唔好亂嗌。"""
+    if free_bytes is None:
+        return None
+    free_gb = free_bytes / 1e9
+    if free_gb >= min_free_gb:
+        return None
+    return f'{label}剩返 {free_gb:.1f} GB（少過 {min_free_gb} GB）'
+
+
+def _mysql_disk_free(cfg, run=subprocess.run):
+    """MySQL container 入面資料目錄嘅剩餘空間（bytes）；量唔到回 None。
+
+    MySQL 嘅資料喺 Docker VM 自己嘅磁碟，部機仲有位都可以爆。container 熄咗 / docker 冇回應
+    唔喺呢度報：嗰啲 feed alert 會講。
+    """
+    if not cfg['container']:
+        return None
+    try:
+        r = run([cfg['docker_bin'], 'exec', cfg['container'], 'df', '-Pk', '/var/lib/mysql'],
+                capture_output=True, text=True, timeout=DOCKER_PROBE_SECONDS)
+        if r.returncode != 0:
+            return None
+        return int(r.stdout.strip().splitlines()[-1].split()[3]) * 1024
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def _tail_lines(path, max_bytes):
+    """讀檔尾最多 max_bytes，回完整嘅行（第一行可能斷開，掉咗佢）。讀唔到回 []。"""
+    try:
+        with Path(path).open('rb') as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.decode('utf-8', errors='replace').splitlines()
+    return lines[1:] if size > max_bytes else lines
+
+
+def _backfill_problem(lines, now):
+    """由 browser_bulk_backfill.log 尾段睇 backfill job 有冇事。lines 係 JSON lines。
+
+    兩種壞法：成個 job 行唔完（冇 done）；行得完但每轉都查詢失敗（有 checked、冇 updated、有 errors）。
+    冇嘢要查嗰啲轉（checked 0）唔計。log 啱啱 rotate 完、未有 done 嘅話判斷唔到，當冇事。
+    """
+    dones = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+            if event.get('event') == 'done':
+                dones.append((datetime.fromisoformat(event['at']), event))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    if not dones:
+        return None
+    silence_min = (now - dones[-1][0]).total_seconds() / 60
+    if silence_min > BACKFILL_MAX_SILENCE_MIN:
+        return (f'backfill job 已經 {silence_min:.0f} 分鐘冇一轉行得完（正常每 3 分鐘）'
+                '· 睇 data/django-backfill.err')
+    since = now - timedelta(minutes=BACKFILL_FAIL_WINDOW_MIN)
+    worked = [e for at, e in dones if at >= since and (e.get('checked') or 0) > 0]
+    if len(worked) >= BACKFILL_FAIL_MIN_RUNS and all(
+            not e.get('updated') and (e.get('errors') or 0) > 0 for e in worked):
+        return (f'backfill 最近 {len(worked)} 轉全部查詢失敗（補唔到註冊號 / 機型）'
+                '· 睇 data/browser_bulk_backfill.log')
+    return None
+
+
+def _marker_time(path):
+    """成功標記檔記低嘅時間（epoch 秒）。
+
+    Prometheus textfile 寫法（`名 <epoch 秒>`）就讀入面個數，否則用檔案修改時間。檔唔存在 raise OSError。
+    """
+    path = Path(path)
+    mtime = path.stat().st_mtime
+    try:
+        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.strip() and not line.startswith('#'):
+                value = float(line.split()[-1])
+                if 1e9 < value < 1e11:      # 似 epoch 秒先信
+                    return value
+    except (OSError, ValueError, IndexError):
+        pass
+    return mtime
+
+
+def _external_backup_problem(cfg, now_t):
+    """部機以外嘅備份太耐冇成功就回問題描述；冇設定 external_marker 回 None。"""
+    marker = cfg['external_marker']
+    if not marker:
+        return None
+    name = Path(marker).name
+    try:
+        age_h = (now_t - _marker_time(marker)) / 3600
+    except OSError:
+        return f'部機以外嘅備份未成功過：搵唔到成功標記 {name}'
+    if age_h > cfg['external_max_age_hours']:
+        return f'部機以外嘅備份已經 {age_h:.0f} 小時冇成功（標記 {name}）· 睇備份 script 嘅 log'
+    return None
+
+
+def _no_backup_problem(cfg):
+    """兩種備份都冇設定 = 資料得呢部機一份。"""
+    if cfg['dir'] or cfg['external_marker']:
+        return None
+    return '未設定任何備份（backup.dir 同 backup.external_marker 都係空），資料得呢部機一份'
+
+
+def _read_new(path, offset):
+    """由 offset 讀到檔尾，回 (新增嘅行, 新 offset)。同 _scan_worker_timeouts 一樣用 byte offset。
+
+    第一次（offset 係 None）淨係記低而家個位；檔案縮咗（rotate 咗）就由頭再嚟。
+    個檔未出現（未出過事）就當 offset 0：第一次出事嗰行都要報。
+    """
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        return [], (0 if offset is None else offset)
+    if offset is None:
+        return [], size
+    if offset > size:
+        offset = 0
+    try:
+        with Path(path).open('r', encoding='utf-8', errors='replace') as f:
+            f.seek(offset)
+            text = f.read()
+            return text.splitlines(), f.tell()
+    except OSError:
+        return [], offset
+
+
+def _app_log_findings(lines):
+    """網站 log 新增嘅行 → (500 類錯誤 list, 登入鎖定 list)。每項係 parse 咗嘅 dict。"""
+    errors, locks = [], []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('logger') == LOGIN_LOCK_LOGGER:
+            locks.append(entry)
+        elif entry.get('level') in ('ERROR', 'CRITICAL'):
+            errors.append(entry)
+    return errors, locks
+
+
+def _app_error_message(errors):
+    last = errors[-1]
+    where = ' '.join(str(last[k]) for k in ('method', 'path') if last.get(k)) or last.get('logger', '?')
+    reason = (last.get('traceback') or last.get('message') or '').strip().splitlines()
+    detail = f' · {reason[-1][:80]}' if reason else ''
+    return f'網站出咗 {len(errors)} 個錯誤（最新：{where}{detail}）· 睇 data/django-app.log'
+
+
+def _login_lock_message(locks):
+    ips = sorted({str(e['ip']) for e in locks if e.get('ip')})
+    who = f"（{', '.join(ips[:3])}{' 等' if len(ips) > 3 else ''}）" if ips else ''
+    return f'有人撞登入密碼：{len(locks)} 次錯太多俾鎖{who}· 睇 data/django-app.log'
+
+
 class Command(BaseCommand):
     help = 'Push 通知如果 ingest feed 停咗超過 1 小時。'
 
@@ -266,6 +492,28 @@ class Command(BaseCommand):
             state.update({flag: True, last: now_t})
         else:
             self.stdout.write(self.style.ERROR(f'{key} alert push failed (status={status})'))
+
+    def _app_log_alerts(self, state, now_t):
+        lines, new_offset = _read_new(APP_LOG, state.get('app_log_offset'))
+        errors, locks = _app_log_findings(lines)
+        commit = True
+        for key, found, message, dedup_hours in (
+                ('app_error', errors, _app_error_message, APP_ERROR_DEDUP_HOURS),
+                ('login_lock', locks, _login_lock_message, LOGIN_LOCK_DEDUP_HOURS)):
+            if not found:
+                continue
+            self.stdout.write(self.style.WARNING(f'{key} ×{len(found)} 新增'))
+            last = f'{key}_last_alert_at'
+            if (now_t - state.get(last, 0.0)) / 3600 < dedup_hours:
+                continue
+            status = _send(f'ALERT · {message(found)}')
+            if status and 200 <= status < 300:
+                state[last] = now_t
+            else:
+                commit = False
+                self.stdout.write(self.style.ERROR(f'{key} alert push failed (status={status})'))
+        if commit and new_offset is not None:
+            state['app_log_offset'] = new_offset
 
     def handle(self, *args, **opts):
         age_min, pass_lag, db_err = _feed_progress()
@@ -322,6 +570,39 @@ class Command(BaseCommand):
 
         # 備份 check：外置碟 / NAS 冇掛、或者備份停咗，獨立 dedup 24 小時
         self._flag_alert(state, 'backup', _backup_problem(now_t), now_t, BACKUP_DEDUP_HOURS)
+        backup_cfg = maintenance.backup_settings(settings.PLANE_HISTORY)
+        self._flag_alert(state, 'external_backup', _external_backup_problem(backup_cfg, now_t), now_t,
+                         EXTERNAL_BACKUP_DEDUP_HOURS)
+        self._flag_alert(state, 'no_backup', _no_backup_problem(backup_cfg), now_t, NO_BACKUP_DEDUP_HOURS)
+
+        # 磁碟空間：部機同 MySQL container 各自計
+        try:
+            host_free = shutil.disk_usage(Path(settings.BASE_DIR) / 'data').free
+        except OSError:
+            host_free = None
+        mysql_free = _mysql_disk_free(backup_cfg)
+        self.stdout.write('disk free: ' + ', '.join(
+            f'{label} {"?" if free is None else format(free / 1e9, ".1f")} GB'
+            for label, free in (('host', host_free), ('mysql', mysql_free))))
+        self._flag_alert(state, 'disk', _disk_problem(host_free, DISK_MIN_FREE_GB, '磁碟'), now_t,
+                         DISK_DEDUP_HOURS)
+        self._flag_alert(state, 'mysql_disk',
+                         _disk_problem(mysql_free, MYSQL_DISK_MIN_FREE_GB, 'MySQL container 磁碟'),
+                         now_t, DISK_DEDUP_HOURS)
+
+        # 「太耐冇更新」類：啱啱開機 / 登入 / 瞓醒嗰轉唔查，等其他 job 行完第一次先
+        if _just_resumed(state, now_t):
+            self.stdout.write('啱啱返嚟，今轉唔查統計 cache / backfill 有冇過期')
+        else:
+            now_utc = datetime.now(timezone.utc)
+            self._flag_alert(state, 'stats_cache', _stats_cache_problem(stats_cache.CACHE_PATH, now_utc),
+                             now_t, STATS_CACHE_DEDUP_HOURS)
+            self._flag_alert(state, 'backfill',
+                             _backfill_problem(_tail_lines(BACKFILL_LOG, BACKFILL_TAIL_BYTES), now_utc),
+                             now_t, BACKFILL_DEDUP_HOURS)
+
+        # 網站 log：新嘅 500 同登入鎖定。送唔到就唔推進 offset，下一轉連呢批一齊再試。
+        self._app_log_alerts(state, now_t)
         # raw 存檔 check：落後超過 1 日，獨立 dedup 24 小時
         self._flag_alert(state, 'archive', _archive_check(datetime.now(timezone.utc)), now_t,
                          ARCHIVE_DEDUP_HOURS)

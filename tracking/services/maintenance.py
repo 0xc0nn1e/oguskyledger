@@ -39,6 +39,9 @@ GUNICORN_LOGS = ('django-access.log', 'django-error.log')
 WEB_LABEL = 'com.connie.plane-history.web'
 
 DEFAULT_DOCKER_BIN = '/usr/local/bin/docker'
+# 部機以外嘅備份（例如另一個 script 每日抄去 NAS）幾耐冇成功就當有事。每日一次嘅話 30 小時
+# 即係最少漏咗一次，又容得落遲少少先行。
+DEFAULT_EXTERNAL_MAX_AGE_HOURS = 30
 DEFAULT_KEEP_BACKUPS = 14
 SKIP_TABLES = ('sightings_raw',)
 DUMP_TIMEOUT = 30 * 60            # mysqldump 正常一分鐘內完，卡死就殺
@@ -150,13 +153,19 @@ def web_master_pid():
 # ---------------------------------------------------------------- 備份
 
 def backup_settings(plane_history):
-    """由 settings.PLANE_HISTORY 攞 backup block，補返預設值。dir 空 = 未啟用。"""
+    """由 settings.PLANE_HISTORY 攞 backup block，補返預設值。dir 空 = 未啟用。
+
+    `external_marker`：呢個 project 以外嘅備份（例如另一個 script 抄去 NAS）每次成功都會重寫
+    嘅檔。有設定嘅話 healthcheck_alert 會睇佢幾耐冇更新，呢度唔會寫佢。
+    """
     cfg = plane_history.get('backup') or {}
     return {
         'dir': str(cfg.get('dir') or '').strip(),
         'container': str(cfg.get('container') or '').strip(),
         'docker_bin': cfg.get('docker_bin') or DEFAULT_DOCKER_BIN,
         'keep': max(1, int(cfg.get('keep') or DEFAULT_KEEP_BACKUPS)),
+        'external_marker': str(cfg.get('external_marker') or '').strip(),
+        'external_max_age_hours': float(cfg.get('external_max_age_hours') or DEFAULT_EXTERNAL_MAX_AGE_HOURS),
     }
 
 

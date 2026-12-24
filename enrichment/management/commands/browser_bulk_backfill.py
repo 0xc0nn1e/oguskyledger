@@ -6,7 +6,7 @@ Playwright 環境變數（PATH / PLAYWRIGHT_BROWSERS_PATH）要喺 plist 顯式 
 否則喺 launchd context 下搵唔到 Chromium。
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from tracking.services.runner import run_script
 
@@ -20,4 +20,5 @@ class Command(BaseCommand):
         # timeout=None 即係無限（畀 subprocess.run），唔 kill 中途。
         r = run_script('browser_bulk_backfill.py', timeout=None)
         if r.returncode != 0:
-            self.stderr.write(self.style.ERROR(f'browser_bulk_backfill.py rc={r.returncode}'))
+            # 以前淨係印一行然後 exit 0，launchd 同 healthcheck 都當冇事；而家交返個結束碼出去
+            raise CommandError(f'browser_bulk_backfill.py 執行失敗（結束碼 {r.returncode}）')

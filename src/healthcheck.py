@@ -89,13 +89,28 @@ try:
 except Exception as e:
     print(f'raw 存檔: ERROR {e}')
 
+# 統計 cache（每小時由 stats-cache job 重算）同磁碟空間；警報門檻喺 healthcheck_alert
+try:
+    import json
+    snapshot = json.loads((BASE_DIR / 'data' / 'stats-cache.json').read_text(encoding='utf-8'))
+    age_min = (datetime.now(timezone.utc) - datetime.fromisoformat(snapshot['generated_at'])).total_seconds() / 60
+    print(f"統計 cache: {'OK' if age_min <= 180 else '警告'} v{snapshot.get('version')}，{age_min:.0f} 分鐘前更新")
+except Exception as e:
+    print(f'統計 cache: ERROR {e}')
+try:
+    import shutil
+    usage = shutil.disk_usage(BASE_DIR / 'data')
+    print(f"磁碟: {'OK' if usage.free >= 20e9 else '警告'} 剩 {usage.free / 1e9:.1f} GB（共 {usage.total / 1e9:.0f} GB）")
+except Exception as e:
+    print(f'磁碟: ERROR {e}')
+
 # django-web.log 係 gunicorn stdout，設計上長期 0 byte，唔擺入嚟以免似 false alarm；
 # web 嘅實際 log 係 access / error。每個 job 嘅 *.err（launchd StandardErrorPath）
 # 全部要睇——management command 起唔到身 / traceback 係落呢度，唔係 *.log
 for name in ['data/django-ingest.log', 'data/django-backfill.log',
               'data/django-healthcheck.log', 'data/browser_bulk_backfill.log',
               'data/django-stats-cache.log', 'data/django-maintenance.log',
-              'data/django-access.log', 'data/django-error.log',
+              'data/django-access.log', 'data/django-error.log', 'data/django-app.log',
               'data/django-ingest.err', 'data/django-backfill.err',
               'data/django-healthcheck.err', 'data/django-stats-cache.err',
               'data/django-maintenance.err', 'data/django-web.err']:

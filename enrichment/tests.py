@@ -2,7 +2,10 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
 from src import vrs_lookup
@@ -153,3 +156,18 @@ class VrsLookupTests(SimpleTestCase):
                          ('TAG Aviation', 'vrs-aircraft'))
         self.assertEqual(name(table, 'JFS51', False, {'operator': None, 'airline_code': None}), (None, None))
         self.assertEqual(name({}, 'CCA183', True, None), (None, None))
+
+
+class BackfillCommandTests(SimpleTestCase):
+    """`manage.py browser_bulk_backfill`：script 失敗要交返非 0 結束碼，唔好扮冇事。"""
+
+    def _run(self, returncode):
+        with mock.patch('enrichment.management.commands.browser_bulk_backfill.run_script',
+                        return_value=mock.Mock(returncode=returncode)) as run:
+            call_command('browser_bulk_backfill')
+        run.assert_called_once_with('browser_bulk_backfill.py', timeout=None)
+
+    def test_成功冇事_失敗就_raise(self):
+        self._run(0)
+        with self.assertRaisesMessage(CommandError, '結束碼 1'):
+            self._run(1)

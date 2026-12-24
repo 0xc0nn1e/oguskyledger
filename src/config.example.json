@@ -47,6 +47,8 @@
     "dir": "",
     "container": "plane-history-mysql-1",
     "docker_bin": "/usr/local/bin/docker",
-    "keep": 14
+    "keep": 14,
+    "external_marker": "",
+    "external_max_age_hours": 30
   }
 }

@@ -11,7 +11,10 @@ SimpleTestCase 嘅話，`manage.py test` **完全唔會 create test database** �
 
 import gzip
 import json
+import os
 import signal
+import subprocess
+import sys
 import tempfile
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -19,10 +22,11 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
 from tracking.management.commands import healthcheck_alert
-from tracking.services import maintenance, queries
+from tracking.services import maintenance, queries, stats_cache
 
 
 class PassPipelineTests(SimpleTestCase):
@@ -869,6 +873,188 @@ class ArchiveAlertTests(SimpleTestCase):
         with mock.patch.object(healthcheck_alert.raw_archive, 'oldest_seen_at',
                                side_effect=OperationalError('down')):
             self.assertIsNone(healthcheck_alert._archive_check(self.NOW))
+
+
+class HealthBlindSpotTests(SimpleTestCase):
+    """`healthcheck_alert` 補返嘅盲點：統計 cache、磁碟、backfill、部機以外嘅備份、網站 log。"""
+
+    NOW = datetime(2026, 12, 24, 4, 0, tzinfo=timezone.utc)
+
+    def test_啱啱返嚟嗰轉唔查過期(self):
+        state, t = {}, 1_000_000.0
+        self.assertTrue(healthcheck_alert._just_resumed(state, t))                    # 第一次行
+        self.assertFalse(healthcheck_alert._just_resumed(state, t + 900))             # 下一轉開始查
+        self.assertFalse(healthcheck_alert._just_resumed(state, t + 1800))
+        self.assertTrue(healthcheck_alert._just_resumed(state, t + 1800 + 4 * 3600))  # 部機熄咗 4 個鐘
+        self.assertFalse(healthcheck_alert._just_resumed(state, t + 2700 + 4 * 3600))
+
+    def test_統計_cache_唔見_壞咗_版本唔啱_太舊(self):
+        problem = healthcheck_alert._stats_cache_problem
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'stats-cache.json'
+            self.assertIn('唔見咗', problem(path, self.NOW))
+
+            def write(age_hours, version=stats_cache.CACHE_VERSION):
+                path.write_text(json.dumps({
+                    'version': version, 'generated_at': (self.NOW - timedelta(hours=age_hours)).isoformat()}))
+
+            write(0.5)
+            self.assertIsNone(problem(path, self.NOW))
+            write(2.9)
+            self.assertIsNone(problem(path, self.NOW))          # 漏一次未算
+            write(4.2)
+            self.assertIn('4 小時冇更新', problem(path, self.NOW))
+            write(0.1, version=stats_cache.CACHE_VERSION - 1)
+            self.assertIn('版本唔啱', problem(path, self.NOW))    # 新舊 code 唔夾：/api/stats 503
+            path.write_text('{"version": ')
+            self.assertIn('讀唔到', problem(path, self.NOW))
+            path.write_text('{"version": 4}')
+            self.assertIn('讀唔到', problem(path, self.NOW))      # 冇 generated_at
+
+    def test_磁碟空間(self):
+        self.assertIsNone(healthcheck_alert._disk_problem(20e9, 20, '磁碟'))
+        self.assertEqual(healthcheck_alert._disk_problem(19.04e9, 20, '磁碟'), '磁碟剩返 19.0 GB（少過 20 GB）')
+        self.assertIsNone(healthcheck_alert._disk_problem(None, 20, '磁碟'))     # 量唔到唔好亂嗌
+
+    def test_MySQL_container_磁碟_量唔到回_None(self):
+        cfg = {'container': 'mysql-1', 'docker_bin': '/usr/local/bin/docker'}
+        df = ('Filesystem     1024-blocks     Used Available Capacity Mounted on\n'
+              '/dev/vda1         65399128 26214400  39184728      41% /var/lib/mysql\n')
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=df))
+        self.assertEqual(healthcheck_alert._mysql_disk_free(cfg, run=run), 39184728 * 1024)
+        self.assertEqual(run.call_args.args[0],
+                         ['/usr/local/bin/docker', 'exec', 'mysql-1', 'df', '-Pk', '/var/lib/mysql'])
+        self.assertEqual(run.call_args.kwargs['timeout'], healthcheck_alert.DOCKER_PROBE_SECONDS)
+        for broken in (mock.Mock(return_value=mock.Mock(returncode=1, stdout='')),
+                       mock.Mock(return_value=mock.Mock(returncode=0, stdout='garbage')),
+                       mock.Mock(side_effect=healthcheck_alert.subprocess.TimeoutExpired('docker', 10)),
+                       mock.Mock(side_effect=FileNotFoundError('docker'))):
+            self.assertIsNone(healthcheck_alert._mysql_disk_free(cfg, run=broken))
+        unset = mock.Mock()
+        self.assertIsNone(healthcheck_alert._mysql_disk_free({'container': '', 'docker_bin': 'docker'}, run=unset))
+        unset.assert_not_called()
+
+    def _done(self, minutes_ago, **fields):
+        return json.dumps({'event': 'done', 'checked': 0, 'updated': 0, 'errors': 0, **fields,
+                           'at': (self.NOW - timedelta(minutes=minutes_ago)).isoformat()})
+
+    def test_backfill_行唔完或者連續查詢失敗先報(self):
+        problem = healthcheck_alert._backfill_problem
+        self.assertIsNone(problem([], self.NOW))                                   # log 啱啱 rotate
+        self.assertIsNone(problem(['唔係 JSON', '{"event": "start"}'], self.NOW))
+        self.assertIsNone(problem([self._done(9), self._done(6), self._done(3)], self.NOW))
+        self.assertIn('41 分鐘冇一轉行得完', problem([self._done(44), self._done(41)], self.NOW))
+        # 有嘢查但全部失敗：三轉先報；中間有一轉成功就唔報；冇嘢要查嗰啲轉唔計
+        failed = [self._done(m, checked=4, errors=4) for m in (12, 9, 6)]
+        self.assertIsNone(problem(failed[:2] + [self._done(3)], self.NOW))
+        self.assertIn('最近 3 轉全部查詢失敗', problem(failed + [self._done(3)], self.NOW))
+        self.assertIsNone(problem(failed + [self._done(3, checked=2, updated=1, errors=1)], self.NOW))
+        old = [self._done(m, checked=4, errors=4) for m in (300, 290, 280)]
+        self.assertIsNone(problem(old + [self._done(3)], self.NOW))                # 兩個鐘之前嘅唔計
+
+    def test_log_尾段讀法(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'x.log'
+            self.assertEqual(healthcheck_alert._tail_lines(path, 100), [])
+            path.write_text('第一行\n第二行\n第三行\n', encoding='utf-8')
+            self.assertEqual(healthcheck_alert._tail_lines(path, 1000), ['第一行', '第二行', '第三行'])
+            # 由中間切入：斷開咗嗰行唔要
+            self.assertEqual(healthcheck_alert._tail_lines(path, 14), ['第三行'])
+
+    def test_部機以外嘅備份_睇成功標記(self):
+        now_t = self.NOW.timestamp()
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'nas-backup.prom'
+            cfg = {'dir': '', 'external_marker': str(marker), 'external_max_age_hours': 30}
+            self.assertIn('搵唔到成功標記 nas-backup.prom', healthcheck_alert._external_backup_problem(cfg, now_t))
+            # Prometheus textfile：信入面個時間，唔係檔案修改時間
+            marker.write_text(f'nas_backup_last_success_timestamp_seconds {int(now_t - 23 * 3600)}\n')
+            self.assertIsNone(healthcheck_alert._external_backup_problem(cfg, now_t))
+            marker.write_text(f'# HELP x\nnas_backup_last_success_timestamp_seconds {int(now_t - 53 * 3600)}\n')
+            self.assertIn('53 小時冇成功', healthcheck_alert._external_backup_problem(cfg, now_t))
+            # 普通標記檔：用修改時間
+            marker.write_text('ok\n')
+            os.utime(marker, (now_t - 40 * 3600, now_t - 40 * 3600))
+            self.assertIn('40 小時冇成功', healthcheck_alert._external_backup_problem(cfg, now_t))
+            os.utime(marker, (now_t - 3600, now_t - 3600))
+            self.assertIsNone(healthcheck_alert._external_backup_problem(cfg, now_t))
+        self.assertIsNone(healthcheck_alert._external_backup_problem(
+            {'dir': '', 'external_marker': '', 'external_max_age_hours': 30}, now_t))
+
+    def test_兩種備份都冇設定先提(self):
+        base = {'external_max_age_hours': 30}
+        self.assertIn('未設定任何備份', healthcheck_alert._no_backup_problem({**base, 'dir': '', 'external_marker': ''}))
+        self.assertIsNone(healthcheck_alert._no_backup_problem({**base, 'dir': '/backup', 'external_marker': ''}))
+        self.assertIsNone(healthcheck_alert._no_backup_problem({**base, 'dir': '', 'external_marker': '/x.prom'}))
+        cfg = maintenance.backup_settings({'backup': {'external_marker': ' /x.prom '}})
+        self.assertEqual((cfg['external_marker'], cfg['external_max_age_hours']), ('/x.prom', 30.0))
+        self.assertEqual(maintenance.backup_settings({})['external_marker'], '')
+
+    APP_LINES = [
+        json.dumps({'at': 'x', 'level': 'WARNING', 'logger': 'web.login_throttle', 'message': '登入錯太多次，暫時鎖住',
+                    'ip': '203.0.113.5'}, ensure_ascii=False),
+        json.dumps({'at': 'x', 'level': 'ERROR', 'logger': 'django.request', 'message': 'Internal Server Error: /api/today',
+                    'method': 'GET', 'path': '/api/today', 'status': 500,
+                    'traceback': 'Traceback (most recent call last):\n  File "x.py"\nValueError: 壞咗'}, ensure_ascii=False),
+        json.dumps({'at': 'x', 'level': 'WARNING', 'logger': 'django.security', 'message': '其他警告'}, ensure_ascii=False),
+        '唔係 JSON',
+    ]
+
+    def test_網站_log_分類同訊息(self):
+        errors, locks = healthcheck_alert._app_log_findings(self.APP_LINES)
+        self.assertEqual((len(errors), len(locks)), (1, 1))
+        self.assertEqual(healthcheck_alert._app_error_message(errors),
+                         '網站出咗 1 個錯誤（最新：GET /api/today · ValueError: 壞咗）· 睇 data/django-app.log')
+        self.assertEqual(healthcheck_alert._login_lock_message(locks),
+                         '有人撞登入密碼：1 次錯太多俾鎖（203.0.113.5）· 睇 data/django-app.log')
+
+    def test_網站_log_由上次個位讀起_送唔到下次再試(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'django-app.log'
+            command = healthcheck_alert.Command(stdout=StringIO())
+            state, t0 = {}, self.NOW.timestamp()
+            with mock.patch.object(healthcheck_alert, 'APP_LOG', log), \
+                    mock.patch.object(healthcheck_alert, '_send', return_value=200) as send:
+                command._app_log_alerts(state, t0)
+                self.assertEqual(state, {'app_log_offset': 0})        # 個檔未出現：之後第一行都要報
+                send.assert_not_called()
+                log.write_text('\n'.join(self.APP_LINES) + '\n', encoding='utf-8')
+                command._app_log_alerts(state, t0 + 900)
+                self.assertEqual(send.call_count, 2)                  # 500 一個、登入鎖定一個
+                self.assertEqual(state['app_log_offset'], log.stat().st_size)
+                command._app_log_alerts(state, t0 + 1800)
+                self.assertEqual(send.call_count, 2)                  # 冇新行
+            # 新嘅 500，但 push 送唔到：offset 唔郁，下一轉再試
+            with log.open('a', encoding='utf-8') as f:
+                f.write(self.APP_LINES[1] + '\n')
+            before = state['app_log_offset']
+            later = t0 + 2 * 3600
+            with mock.patch.object(healthcheck_alert, 'APP_LOG', log), \
+                    mock.patch.object(healthcheck_alert, '_send', return_value=None):
+                command._app_log_alerts(state, later)
+            self.assertEqual(state['app_log_offset'], before)
+            with mock.patch.object(healthcheck_alert, 'APP_LOG', log), \
+                    mock.patch.object(healthcheck_alert, '_send', return_value=200) as send:
+                command._app_log_alerts(state, later + 900)
+                send.assert_called_once()
+            self.assertEqual(state['app_log_offset'], log.stat().st_size)
+
+    def test_已有舊紀錄嘅_log_第一次只記低個位(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'django-app.log'
+            log.write_text('\n'.join(self.APP_LINES) + '\n', encoding='utf-8')
+            self.assertEqual(healthcheck_alert._read_new(log, None), ([], log.stat().st_size))
+            self.assertEqual(healthcheck_alert._read_new(log, 10 ** 9)[1], log.stat().st_size)   # rotate 咗：由頭讀
+
+
+class FailureStampTests(SimpleTestCase):
+    """launchd 嘅 stderr log 冇時間戳：manage.py 失敗嗰陣補一行。"""
+
+    def test_指令失敗_stderr_有時間戳(self):
+        r = subprocess.run([sys.executable, str(Path(settings.BASE_DIR) / 'manage.py'), 'no_such_command'],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r"\[20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\] manage.py no_such_command 失敗")
 
 
 class VrsRoutesTests(SimpleTestCase):

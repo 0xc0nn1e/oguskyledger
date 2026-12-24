@@ -41,6 +41,10 @@ HELI_LABEL = 'HELI-CLUSTER'   # push_log label，同時做 cluster push 嘅 dedu
 HELI_RETRY_MINUTES = 5        # 群集 push 送唔到，隔幾耐先再試
 
 
+def _now_stamp():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
 def heli_cooling(last_ok_at, last_failed_at, now, cooldown_min):
     """群集 push 而家應唔應該收住。
 
@@ -77,7 +81,7 @@ class Command(BaseCommand):
             try:
                 r = run_script(script, script_args, timeout=timeout)
             except Exception as e:
-                self.stderr.write(self.style.ERROR(f'{script} crashed: {e!r}'))
+                self.stderr.write(self.style.ERROR(f'[{_now_stamp()}] {script} crashed: {e!r}'))
                 if not lenient:
                     raise CommandError(f'{script} 執行失敗') from e
                 continue
@@ -85,7 +89,8 @@ class Command(BaseCommand):
             if r.returncode != 0:
                 tag = 'WARNING' if lenient else 'ERROR'
                 fn = self.style.WARNING if lenient else self.style.ERROR
-                self.stderr.write(fn(f'{tag} {script} rc={r.returncode} duration={duration:.1f}s'))
+                # 個 step 自己嘅 traceback 冇時間戳，呢行緊貼喺佢後面
+                self.stderr.write(fn(f'[{_now_stamp()}] {tag} {script} rc={r.returncode} duration={duration:.1f}s'))
                 if not lenient:
                     raise CommandError(f'{script} 執行失敗（結束碼 {r.returncode}）')
 
