@@ -17,7 +17,6 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 from tracking.services import queries
 
-
 # v4：`stats.coverage` 改做公開版（圓心化整），真座標版另外放喺頂層 `coverage_exact`，
 # 淨係登入咗先攞到（原因睇 queries.query_coverage）。
 # v3：stats section 加咗 `mil_top` / `mil_summary`（美軍機榜）。

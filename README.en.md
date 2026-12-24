@@ -44,10 +44,11 @@ Local ADS-B aircraft-pass recorder (receiver mode) + Django web stack.
 ## Features
 
 - Fetches tar1090 `aircraft.json` every 60 seconds
-- Auto-fills `registration / country / aircraft_type` every 3 minutes
+- Auto-fills `registration / country / aircraft_type`: aircraft that VRS standing-data knows are filled at once, the rest are looked up on the receiver's page every 3 minutes
 - `operator` is filled via two paths
   - first inferred from the flight prefix (e.g. `HKE`)
-  - then, for matching aircraft, the real operator is pulled from the FR24 aircraft page
+  - then the first three letters of the callsign are looked up in `callsign_operators` (built from this site's own history + VRS standing-data, refreshed daily). FR24 lookups stopped working in 2026-05 and are off by default (`fr24.enabled`)
+- When ingest was down (DB unreachable, the machine not logged in…), the missing minutes are refilled from the ~8 hours of snapshots the receiver itself keeps (`gap_fill.mode`, off by default)
 - Web dashboard (SKYLEDGER radar theme), multiple pages:
   - `/`: home — recent contacts + today's operator groups + 4 stat tiles (PEAK ALT links into that highest-altitude aircraft)
   - `/details`: historical aircraft-contact search / filter (operator · type · **category (CAT)** · route · country · altitude) + sort. CAT groups the ADS-B emitter category (planes / helicopters / gliders / balloons / parachutes / ultralights / drones / space vehicles / ground vehicles / obstacles / unclassified). Days older than the oldest raw row still on disk (normally anything outside the 30-day retention window) are rebuilt from `aircraft_passes` automatically, so old days stay searchable — except when `sightings_raw` is empty, where there is no floor to compare against and the fallback doesn't kick in
@@ -59,10 +60,12 @@ Local ADS-B aircraft-pass recorder (receiver mode) + Django web stack.
 - Category emoji sprinkled before the ICAO: 🚁 helicopter (A7), 🪁 glider (B1), 🎈 balloon / UAV (B2/B6), 🚗 ground vehicle (C\*); airliners left blank to avoid noise
 - Three-language i18n (Traditional Chinese / Japanese / English): Django gettext + .po + JavaScriptCatalog (`/about/` fully swapped, other pages still on the legacy STRINGS dict during the transition)
 - Django built-in auth + custom login template (`/accounts/login/`; old `/login` 301-redirects)
+- Login protection: 10 wrong passwords from one IP within 15 minutes, or 20 for one username within an hour, lock that IP / username until the window ends (`manage.py unlock_login` clears it at once); http arriving through the reverse proxy can be 301-redirected to https, cookies issued over https get `Secure`, and HSTS can be switched on (`src/config.json` → `django`)
+- Privacy: visitors who are not logged in get a coverage map drawn around a rounded centre (a 0.05° grid, not the receiver's real position); `/api/aircraft/track` returns at most 12 hours per request and is rate-limited per visitor IP when not logged in
 - Any aircraft the receiver can pick up is treated as "received at home"
-- Push rules (`/push-rules/`, editable after login): match by callsign / icao / registration / type / route / country prefix; a push fires when a match is enriched (once per aircraft per day, deduped). Default is HKE / Hong Kong Express (`HKE confirm: <flight no> | <reg> | <from>>HKG`)
+- Push rules (`/push-rules/`, editable after login): match by callsign / icao / registration / type / route / country prefix; a push fires when a match is enriched (once per aircraft per day, deduped); if the registration still cannot be found after about 3 minutes the push goes out with the hex instead, and a failed push is retried after roughly 1, 2, 5 and 10 minutes, then every 30 minutes (at most 8 attempts per aircraft per day). Default is HKE / Hong Kong Express (`HKE confirm: <flight no> | <reg> | <from>>HKG`)
 - **Helicopter-cluster incident alert**: when several helicopters cluster in a small area (usually meaning a nearby incident/disaster — news + police/fire helicopters gather) → a live warning banner + range circle + member highlight on `/map`, plus a push (you get it even without the map open). Thresholds (count / radius / cooldown) are tunable at `/admin/web/siteconfig/`, with `push_log`-based cooldown dedup; on/off lives in the `/push-rules/` "System alerts" section
-- **Feed watchdog**: checks `MAX(sightings_raw.seen_at)` every 15 minutes; if there's no update for over an hour, pushes an alert naming which of DB / tar1090 went down
+- **Feed watchdog**: checks `MAX(sightings_raw.seen_at)` every 15 minutes; if there's no update for over an hour, pushes an alert naming which of DB / tar1090 went down; the same job also watches passes falling behind, backups, the raw archive, the stats cache, disk space, the backfill job, site 500s / login lockouts and the gap-fill self-check (see `healthcheck_alert` below)
 - Writes to MySQL
 - Auto-runs via macOS launchd
 
@@ -82,6 +85,15 @@ cp src/config.example.json src/config.json
 #                     django.debug, django.allowed_hosts
 .venv/bin/python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
+
+The remaining settings have defaults in `src/config.example.json`; change them only when needed:
+
+- `django.trusted_proxies` + `django.client_ip_header`: the reverse proxy's IP and the header in which it forwards the visitor's IP (`CF-Connecting-IP` for Cloudflare). The login limit and the API rate limit use them to tell visitors apart; when unset, `REMOTE_ADDR` is always used
+- `django.secure_proxy_header`: which header and value mean "the visitor is on https" (default `X-Forwarded-Proto: https`)
+- `django.https_redirect` / `django.hsts_seconds`: redirect proxied http to https, and the HSTS max-age. Off by default; a wrong header setting sends everyone into a redirect loop, so check the headers in the access log before switching it on
+- `fr24.enabled`: turn FR24 lookups back on (off by default)
+- `gap_fill.mode`: `off` (default) / `dry-run` (only reports what it would fill, no DB writes) / `fill`
+- `backup.external_marker` / `backup.external_max_age_hours`: a backup made outside this machine (see "Backup" below)
 
 MySQL runs from the repo's `compose.yaml` (MySQL 8.4, container `plane-history-mysql-1`, listening on `127.0.0.1:3308` only, restarts by itself after a reboot). The password files live in `secrets/`, which is not in git:
 
@@ -124,49 +136,52 @@ done
 
 | Plist | What | Schedule |
 |---|---|---|
-| `.web` | gunicorn `:8765` (`0.0.0.0` bind, reachable on LAN) | KeepAlive |
-| `.ingest` | `manage.py ingest_pipeline`, 7-step sequential | StartInterval=60 |
+| `.web` | gunicorn `:8765` (`0.0.0.0` bind, reachable on LAN; configured in `gunicorn.conf.py`: 2 gthread workers × 4 threads) | KeepAlive |
+| `.ingest` | `manage.py ingest_pipeline`, 8-step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup + VRS route update | daily 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup + VRS route / airline-name update | daily 04:30 |
 
 The sequence inside `ingest_pipeline`:
 
 1. `manage.py ingest` (subprocess-wraps `src/ingest.py --once`)
-2. `manage.py enrich_registry`
-3. `manage.py backfill_reg_browser` (fault-tolerant, continues on non-zero rc)
-4. `manage.py enrich_operator`
-5. `manage.py build_passes`
-6. `src/archive_raw.py` (fault-tolerant, continues on non-zero rc): archives each finished UTC day of `sightings_raw` to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (at most 3 days per run)
-7. `src/prune_raw.py` (fault-tolerant, continues on non-zero rc): drops `sightings_raw` older than 30 days, but never a day that has not been archived
+2. `src/gap_fill.py` (fault-tolerant, continues on non-zero rc): finds the minutes without a successful round in `data/django-ingest.log` and refills them from the receiver's snapshot history (`gap_fill.mode`, off by default). Refilled rows carry `"gap_fill": true` in `raw_json` and never trigger a push; once a day it compares itself field by field against normally ingested rows and writes nothing if they disagree
+3. `manage.py enrich_registry`
+4. `manage.py backfill_reg_browser` (fault-tolerant, continues on non-zero rc)
+5. `manage.py enrich_operator`
+6. `manage.py build_passes`
+7. `src/archive_raw.py` (fault-tolerant, continues on non-zero rc): archives each finished UTC day of `sightings_raw` to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (at most 3 days per run)
+8. `src/prune_raw.py` (fault-tolerant, continues on non-zero rc): drops `sightings_raw` older than 30 days, but never a day that has not been archived
 
-After the 7 steps it also runs the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push), independently of the steps above.
+After the 8 steps it also runs the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push), independently of the steps above.
 
 `browser_bulk_backfill.py` fills:
 - `registration`
 - `country`
 - `aircraft_type` (e.g. `A21N`, `B77W`)
-- `operator`
+- `operator` (needs `fr24.enabled`, off by default)
 
 Rules:
-- `registration / country / aircraft_type` are filled first
-- `operator` is pulled from the FR24 aircraft page for matching aircraft
-- country is localised to Chinese where possible (e.g. `台灣`, `新加坡`, `加拿大`, `盧森堡`, `馬來西亞`)
+- `registration / country / aircraft_type` come from the receiver's page. Aircraft that never resolve are retried less and less often: the first two lookups run on consecutive rounds, the third 30 minutes later, then one every 6 hours (`data/.reg-lookup-attempts.json`)
+- `operator` can only come from FR24; with FR24 off by default, airline names now come from `enrich_operator`
+- country is always stored in Chinese: the table lives in `src/country_names.py` (206 countries / territories), an existing Chinese name is never overwritten, and the registration prefix separates territories such as Hong Kong, Macau and the Cayman Islands
 
 ## Key management commands
 
 - `manage.py ingest`: fetches tar1090 `aircraft.json` into `sightings_raw`, and pushes to `push.connie.hk` when a callsign matches a broadcast rule (HKE/UO) and the registry already has the enriched registration. Checks before writing (`src/feed_filters.py`): if the `now` in `aircraft.json` is more than 120 seconds off the local clock (a frozen receiver JSON), nothing is written that round and it exits 1; aircraft with no message for over 60 seconds are skipped; altitude and speed outside a plausible range (speed > 800 kt) are stored as NULL, while `raw_json` keeps the original values
-- `manage.py ingest_pipeline`: the 7-step sequence (listed above) + the helicopter-cluster push
-- `manage.py enrich_registry`: prefix/country fallback enrichment
+- `manage.py ingest_pipeline`: the 8-step sequence (listed above) + the helicopter-cluster push
+- `manage.py enrich_registry`: adds new aircraft to the registry; when VRS standing-data has the airframe its registration / type are filled at once, otherwise the country is guessed from the ICAO prefix
 - `manage.py backfill_reg_browser`: browser-based REG backfill (quick source)
-- `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day)
-- `manage.py enrich_operator`: fills operator / operator_country by flight prefix (won't overwrite a browser/FR24-filled operator with a blank)
+- `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day). A failing script exits non-zero (visible as the launchd last exit code)
+- `manage.py enrich_operator`: fills operator / operator_country by flight prefix, falling back to `callsign_operators`; never overwrites an operator that is already there
 - `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `callsign_routes` (VRS) and `aircraft_route_snapshots` (FR24)
-- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090; when `backup.dir` is set it also checks that backups are not stale; it also alerts when the raw archive falls more than a day behind
+- `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090. It also watches, each with its own dedup: passes more than an hour behind raw, piled-up chromium processes, gunicorn worker timeouts, stale backups (`backup.dir` / `backup.external_marker`; a weekly reminder when neither is set), the raw archive more than a day behind, a stats cache older than 3 hours, disk space (the machine and inside the MySQL container), the backfill job not finishing a round in 30 minutes, new 500s or login lockouts in `data/django-app.log`, and repeated gap-fill self-check failures
 - `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run)
-- `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below), and finally refreshes `callsign_routes` from VRS. `--only rotate` / `--only backup` / `--only vrs` runs just one of them
-- `manage.py import_vrs_routes`: sparse-clones / updates [VRS standing-data](https://github.com/vradarserver/standing-data) (CC0) into `data/vrs-standing-data/` and rebuilds `callsign_routes`: it keeps only routes passing within 400 km of the receiver, picks the leg nearest the receiver for multi-leg routes, and names airports as "City (IATA)" (city names follow the old FR24 data). `--backfill-passes` switches old passes to the VRS route where VRS has one (original values are written to `data/route-backfill-*.jsonl.gz` first), `--no-fetch` stays offline, `--dry-run` only counts
+- `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below), and finally refreshes `callsign_routes` and `callsign_operators` from VRS. `--only rotate` / `--only backup` / `--only vrs` runs just one of them
+- `manage.py import_vrs_routes`: sparse-clones / updates [VRS standing-data](https://github.com/vradarserver/standing-data) (CC0) into `data/vrs-standing-data/` and rebuilds `callsign_routes`: it keeps only routes passing within 400 km of the receiver, picks the leg nearest the receiver for multi-leg routes, and names airports as "City (IATA)" (city names follow the old FR24 data). The same run rebuilds `callsign_operators` (callsign designator → airline name; the naming rules are in `src/vrs_lookup.py`). `--backfill-passes` switches old passes to the VRS route where VRS has one (original values are written to `data/route-backfill-*.jsonl.gz` first), `--backfill-operators` fills old passes that have no airline name (original values go to `data/operator-backfill-*.jsonl.gz`), `--no-fetch` stays offline, `--dry-run` only counts
+- `manage.py normalise_countries`: rewrites the country names in `aircraft_registry_cache` and `aircraft_passes` to Chinese (table: `src/country_names.py`). Preview by default, `--apply` writes; the original values are written to `data/country-fix-*.jsonl.gz` first. Aircraft without a registration are never assigned a country from their ICAO block (they are mostly noise or mis-set transponders)
+- `manage.py unlock_login`: clears the failed-login counters, unlocking at once
 
 Transitional: the management commands are all thin wrappers (`tracking/services/runner.py` → `subprocess.run`) running the old `src/*.py` logic. A second phase will gradually refactor that into `tracking/services/` + `enrichment/services/` as imports.
 
@@ -175,10 +190,14 @@ The old `src/*.py` stays in the working tree as a rollback safety net. After 14 
 ## Logs / DB
 
 - `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`: stdout / stderr for each of the 6 launchd jobs
+- `data/django-access.log` / `data/django-error.log`: gunicorn. Each access-log line ends with the visitor headers forwarded by the proxy (`cf-connecting-ip`, `x-forwarded-for`, `x-forwarded-proto`, `cf-visitor`), the request time (microseconds) and the worker pid
+- `data/django-app.log`: Django's own warnings / errors (500 tracebacks, CSRF failures, login lockouts), one JSON object per line
 - `data/ingest.log` / `data/browser_bulk_backfill.log`: detailed logs written directly by the old scripts
 - Old logs: `*.log.1` (just renamed) and `*.log.1.gz` … `*.log.3.gz` (compressed by `daily_maintenance`, `.1.gz` is the newest)
 - `data/.healthcheck_state.json`: the feed watchdog's dedup state (last_alert_at + last_alerted)
 - `data/stats-cache.json`: the hourly statistics snapshot behind `/api/stats` + `/api/discover` (written by `refresh_stats_cache`, read-only for web requests)
+- `data/login-throttle/`: failed-login counters (a file cache shared by the gunicorn workers)
+- `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`: state for gap filling and for receiver-page lookups
 - MySQL: `127.0.0.1:3308` (`plane-history-mysql-1` from `compose.yaml`, data in the Docker volume `plane-history_mysql-data`), DB `plane_history` (connection info in `src/config.json`)
 
 ## Backup
@@ -190,6 +209,7 @@ Every day at 04:30, `daily_maintenance` backs up the `plane_history` DB with `do
 - The password reaches the container through the `MYSQL_PWD` environment variable, never through the argv that `ps` shows; backup files are mode 0600 (they hold `auth_user` password hashes and sessions)
 - The dump goes to a temporary file first and only takes its final name after the mysqldump `Dump completed` trailer and the gzip CRC check out, so no half-written backup is left behind
 - `healthcheck_alert`: when `backup.dir` is set, it pushes if the directory is missing, there is no backup yet, or the newest one is over 36 hours old (24-hour dedup)
+- A backup made outside this machine (e.g. another script pushing to a NAS every day): put the path of the marker file it writes after each successful run in `backup.external_marker`; `healthcheck_alert` pushes when the marker is missing or older than `backup.external_max_age_hours` (default 30). With both `backup.dir` and `backup.external_marker` empty the data exists only on this machine, and a reminder goes out once a week
 - Manual backup: `.venv/bin/python manage.py daily_maintenance --only backup`
 - Restore: `launchctl bootout` the ingest / backfill jobs first, then run the following (it drops and recreates the tables in the backup; `sightings_raw` is untouched):
 
@@ -201,7 +221,7 @@ gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
 
 ## Web UI
 
-`web.plist` starts gunicorn on `:8765` (`0.0.0.0` bind, reachable on LAN). Open `http://127.0.0.1:8765/` or on LAN `http://192.168.x.x:8765/`.
+`web.plist` starts gunicorn on `:8765` (`0.0.0.0` bind, reachable on LAN; workers / log format are in `gunicorn.conf.py`). Open `http://127.0.0.1:8765/` or on LAN `http://192.168.x.x:8765/`.
 
 Pages: `/` (home), `/details` (search / filter / sort), `/stats` (stats + long-window discovery), `/map` (live map), `/aircraft/<hex>/` (single-aircraft history), `/about` (about / system health), `/admin/` (Django admin, read-only tracking / editable registry cache). Three-language switch (Traditional Chinese / Japanese / English).
 
@@ -209,14 +229,24 @@ JSON API:
 - `/api/stats`: hourly statistics snapshot (7-day / 24h histogram, heatmap, top 10, records, calendar, compass, speed distribution, peak alt, busiest hour)
 - `/api/discover`: discovery curve, rare finds, altitude distribution and all-DB top 10 ICAO from the same hourly snapshot (the `/stats` page fetches this alongside `/api/stats`)
 - Both **only read** `data/stats-cache.json` — no slow SQL inside a request. If the snapshot is missing or its version doesn't match, they return 503 `stats_cache_unavailable`; on success they carry an `X-Stats-Cache-Generated-At` header (the frontend uses it to show the snapshot time)
+- The coverage map in `/api/stats` (`coverage`) is the public version (centre rounded to a 0.05° grid) for visitors who are not logged in; only a logged-in user gets the one computed from the receiver's real position
 - `/api/live`: tar1090 live aircraft (for the map, with registry enrichment, 1-second TTL cache)
 - `/api/aircraft?icao=`: single-aircraft history (registry + passes aggregate, incl. per-pass FROM / TO)
-- `/api/aircraft/track?icao=&from=&to=`: a single pass's sightings_raw track (for the alt + gs profile chart)
+- `/api/aircraft/track?icao=&from=&to=`: a single pass's sightings_raw track (for the alt + gs profile chart). `from` / `to` are required, must carry a time zone and may span at most 12 hours; without a login it is rate-limited per visitor IP (60 per minute, 2000 per day)
 - `/api/today?day=&sort=&country=&operator=&type=&cat=&from=&to=`: for the home + details pages — rows + filter dropdown options (`cat` = ADS-B emitter-category group)
 - `/api/summary?day=`: home-page operator breakdown + total aircraft count
 - `/api/about`: receiver / feed status
 - `/api/me`: current user info (used by the nav to show login / account)
 - `/api/health`: health check (200 / 503)
+
+## Tests / lint
+
+```bash
+.venv/bin/python manage.py test    # all SimpleTestCase, no test database is created
+uvx ruff check .                   # rules in ruff.toml
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs both on every push / PR, using `src/config.example.json` as the config.
 
 ## Notes
 

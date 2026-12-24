@@ -16,4 +16,10 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-"src/web_app.py" = ["E731"]  # inline lambdas in handler are fine
+"src/web_app.py" = ["E731", "W605"]  # 舊 stdlib web（launchd 已經唔用，等刪）：inline lambda 同 JS regex 字串唔掂
+"src/export_sqlite_to_mysql.py" = ["UP031"]  # 一次性 SQLite→MySQL 匯出 script
+# src/、analysis/、scripts/ 係獨立 script（src/ 嗰批 launchd 每分鐘跑緊）：import 次序同 pyupgrade
+# 呢類純風格嘅規則唔追，費事為風格郁 production 嘅檔。真錯（F / E / B / W）照查；Django code 全套照查。
+"src/*.py" = ["I001", "UP012", "UP015"]
+"analysis/*.py" = ["I001"]
+"scripts/*.py" = ["I001"]

@@ -8,8 +8,8 @@ import json
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
-from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.template.loader import get_template
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from web import login_throttle
 from web.clientip import client_ip, client_net, is_direct_lan

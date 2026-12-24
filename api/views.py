@@ -17,7 +17,6 @@ Stub 暫時回 200 + {todo: True}，畀 frontend 知道 endpoint 存在。下輪
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from django.http import JsonResponse
 from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle

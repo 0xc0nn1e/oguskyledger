@@ -44,10 +44,11 @@ push.connie.hk (HMAC)
 ## 功能
 
 - 每 60 秒抓取 tar1090 `aircraft.json`
-- 每 3 分鐘自動補 `registration / country / aircraft_type`
+- 自動補 `registration / country / aircraft_type`：VRS standing-data 有嘅機即刻補，其餘每 3 分鐘開接收機頁面查
 - `operator` 會由兩條路徑補完
   - 先用 flight prefix 推斷（例如 `HKE`）
-  - 再對符合條件嘅 aircraft 去 FR24 aircraft page 補真實 operator
+  - 再用 callsign 頭三個字母查 `callsign_operators`（由自己嘅歷史 + VRS standing-data 砌，每日更新）。FR24 由 2026-05 起查唔到，預設唔再查（`fr24.enabled`）
+- ingest 斷過（DB 連唔到、部機未登入…）會由接收機自己留住嘅約 8 小時快照補返嗰幾分鐘（`gap_fill.mode`，預設關）
 - Web dashboard（SKYLEDGER 雷達主題）多頁：
   - `/`：首頁，recent contacts + 今日 operator group + 4 個 stat tile（PEAK ALT 撳得入嗰架最高高度機）
   - `/details`：歷史飛機接觸搜尋 / filter（公司・機型・**類別 CAT**・航線・國家・高度）+ sort。CAT 係 ADS-B emitter category 分組（飛機 / 直升機 / 滑翔機 / 氣球 / 跳傘 / 超輕型 / 無人機 / 太空飛行器 / 地面車輛 / 障礙物 / 未分類）。舊過「仲留住嘅最舊 raw」嗰日（正常情況即係 30 日 retention 之外）會自動改由 `aircraft_passes` 砌 row，所以舊日子一樣查得返；但 `sightings_raw` 完全空嘅時候攞唔到 floor，就唔會 fallback
@@ -59,10 +60,12 @@ push.connie.hk (HMAC)
 - ICAO 前面 sprinkle category emoji：🚁 直升機（A7）、🪁 滑翔機（B1）、🎈 氣球 / UAV（B2/B6）、🚗 地面車（C\*）；客機留白避免 noise
 - 三套 i18n（繁中 / 日 / 英）：Django gettext + .po + JavaScriptCatalog（`/about/` 完整 swap，其他 page 過渡期仍用 legacy STRINGS dict）
 - Django 內建 auth + custom login template（`/accounts/login/`；舊 `/login` 301 redirect）
+- 登入保護：同一個 IP 15 分鐘內錯 10 次、同一個用戶名 1 個鐘內錯 20 次就暫時鎖（`manage.py unlock_login` 即刻解）；經反向代理嘅 http 可以 301 去 https、https 發出嘅 cookie 加 `Secure`、可以開 HSTS（`src/config.json` → `django`）
+- 私隱：未登入見到嘅覆蓋圖用化整咗嘅圓心（0.05° 格，唔係接收機真座標）；`/api/aircraft/track` 一次最多攞 12 個鐘，未登入按訪客 IP 限速
 - 凡係接收站收得到嘅 aircraft，都當作「屋企收到」
-- Push 規則（`/push-rules/`，login 後可改）：按 callsign / icao / registration / type / route / country 前綴 match，中咗 + 已 enrich 就送 push（每機每日一次 dedup）。預設 HKE / Hong Kong Express（`HKE confirm: <flight no> | <reg> | <from>>HKG`）
+- Push 規則（`/push-rules/`，login 後可改）：按 callsign / icao / registration / type / route / country 前綴 match，中咗 + 已 enrich 就送 push（每機每日一次 dedup）；等約 3 分鐘都補唔到登記就用 hex 照送，送唔到會隔 1、2、5、10、30 分鐘再試（每機每日最多 8 次）。預設 HKE / Hong Kong Express（`HKE confirm: <flight no> | <reg> | <from>>HKG`）
 - **直升機群集事故 alert**：偵測到多架直升機喺細範圍聚集（通常代表附近有事故 / 災害，報道機 + 警消直升機會聚埋）→ `/map` 即時警示橫額 + 範圍圈 + member 高亮，同時送 push（冇開住 map 都收到）。門檻（架數 / 半徑 / 冷卻）喺 `/admin/web/siteconfig/` 可調、`push_log` 做 cooldown dedup；on/off 喺 `/push-rules/` 「系統提示」section
-- **Feed watchdog**：每 15 分鐘 check 一次 `MAX(sightings_raw.seen_at)`，超過 1 小時冇 update 就 push alert message 講 DB / tar1090 邊個死咗
+- **Feed watchdog**：每 15 分鐘 check 一次 `MAX(sightings_raw.seen_at)`，超過 1 小時冇 update 就 push alert message 講 DB / tar1090 邊個死咗；同一個 job 仲會睇 pass 落後、備份、raw 存檔、統計 cache、磁碟空間、backfill job、網站 500 / 登入俾鎖、補缺口自我檢查（睇下面 `healthcheck_alert`）
 - 寫入 MySQL
 - macOS launchd 自動執行
 
@@ -82,6 +85,15 @@ cp src/config.example.json src/config.json
 #                     django.debug、django.allowed_hosts
 .venv/bin/python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 ```
+
+其餘設定 `src/config.example.json` 有齊預設值，用得著先改：
+
+- `django.trusted_proxies` + `django.client_ip_header`：反向代理嘅 IP，同佢轉交訪客 IP 嘅 header（Cloudflare 係 `CF-Connecting-IP`）。登入次數限制同 API 限速靠呢兩個分訪客；冇設就一律用 `REMOTE_ADDR`
+- `django.secure_proxy_header`：邊個 header、咩值代表訪客用 https（預設 `X-Forwarded-Proto: https`）
+- `django.https_redirect` / `django.hsts_seconds`：經代理入嚟嘅 http 轉去 https、HSTS 秒數。預設關；header 設錯會令所有人不停 redirect，核對過 access log 先開
+- `fr24.enabled`：開返 FR24 查詢（預設關）
+- `gap_fill.mode`：`off`（預設）/ `dry-run`（淨係講會補乜，唔寫 DB）/ `fill`
+- `backup.external_marker` / `backup.external_max_age_hours`：部機以外嘅備份（睇下面「備份」）
 
 MySQL 用 repo 入面嘅 `compose.yaml`（MySQL 8.4，container `plane-history-mysql-1`，只聽 `127.0.0.1:3308`，重開機後自己起返）。密碼檔放喺唔入 git 嘅 `secrets/`：
 
@@ -124,49 +136,52 @@ done
 
 | Plist | 內容 | Schedule |
 |---|---|---|
-| `.web` | gunicorn `:8765`（`0.0.0.0` bind，LAN 可達） | KeepAlive |
-| `.ingest` | `manage.py ingest_pipeline` 7 step sequential | StartInterval=60 |
+| `.web` | gunicorn `:8765`（`0.0.0.0` bind，LAN 可達；設定喺 `gunicorn.conf.py`：2 個 gthread worker × 4 thread） | KeepAlive |
+| `.ingest` | `manage.py ingest_pipeline` 8 step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | 預先計算 `/api/stats` + `/api/discover` 持久快照 | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 + VRS 航線更新 | 每日 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 + VRS 航線／航空公司名更新 | 每日 04:30 |
 
 `ingest_pipeline` 入面 sequence：
 
 1. `manage.py ingest`（subprocess wrap `src/ingest.py --once`）
-2. `manage.py enrich_registry`
-3. `manage.py backfill_reg_browser`（容錯，rc 非零繼續）
-4. `manage.py enrich_operator`
-5. `manage.py build_passes`
-6. `src/archive_raw.py`（容錯，rc 非零繼續）：將已完結嘅 UTC 日 `sightings_raw` 存檔做 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每輪最多 3 日）
-7. `src/prune_raw.py`（容錯，rc 非零繼續）：清 30 日前嘅 `sightings_raw`，但唔會刪未存檔嘅日子
+2. `src/gap_fill.py`（容錯，rc 非零繼續）：由 `data/django-ingest.log` 搵返邊幾分鐘冇成功過一輪，用接收機嘅歷史快照補返（`gap_fill.mode`，預設關）。補嘅 row `raw_json` 有 `"gap_fill": true`，唔會觸發 push；每日自己同正常 ingest 嘅 row 對一次數，對唔上就唔寫
+3. `manage.py enrich_registry`
+4. `manage.py backfill_reg_browser`（容錯，rc 非零繼續）
+5. `manage.py enrich_operator`
+6. `manage.py build_passes`
+7. `src/archive_raw.py`（容錯，rc 非零繼續）：將已完結嘅 UTC 日 `sightings_raw` 存檔做 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每輪最多 3 日）
+8. `src/prune_raw.py`（容錯，rc 非零繼續）：清 30 日前嘅 `sightings_raw`，但唔會刪未存檔嘅日子
 
-跑完 7 步之後仲會做一次直升機群集 alert（`query_live` 即時快照 → detect → cooldown dedup → push），獨立於上面 step。
+跑完 8 步之後仲會做一次直升機群集 alert（`query_live` 即時快照 → detect → cooldown dedup → push），獨立於上面 step。
 
 `browser_bulk_backfill.py` 會補：
 - `registration`
 - `country`
 - `aircraft_type`（例如 `A21N`, `B77W`）
-- `operator`
+- `operator`（要 `fr24.enabled`，預設關）
 
 規則：
-- `registration / country / aircraft_type` 會優先補
-- `operator` 會對符合條件嘅 aircraft 去 FR24 aircraft page 補
-- country 會盡量中文化（例如 `台灣`, `新加坡`, `加拿大`, `盧森堡`, `馬來西亞`）
+- `registration / country / aircraft_type` 由接收機頁面補。查極都查唔齊嘅機愈隔愈耐先再查：頭兩次照試，之後隔 30 分鐘，再之後每 6 個鐘（`data/.reg-lookup-attempts.json`）
+- `operator` 淨係 FR24 先補到；FR24 預設關，所以而家航空公司名靠 `enrich_operator`
+- country 一律寫中文：對照表喺 `src/country_names.py`（206 個國家／地區），已有嘅中文唔會俾覆蓋；按登記號碼前綴分得出香港、澳門、開曼群島呢類地區
 
 ## 主要 management command
 
 - `manage.py ingest`：抓 tar1090 `aircraft.json` 寫入 `sightings_raw`，並在 callsign HKE/UO 廣播 + registry 已 enrich registration 時送 push 通知到 `push.connie.hk`。寫入前檢查（`src/feed_filters.py`）：`aircraft.json` 嘅 `now` 同本機差超過 120 秒（接收機 JSON 凍結）就成輪唔寫入、exit 1；超過 60 秒冇訊息嘅機唔寫；高度、速度超出合理範圍（速度 > 800 kt）存 NULL，`raw_json` 照存原值
-- `manage.py ingest_pipeline`：7 step sequence（上面 list）+ 直升機群集 push
-- `manage.py enrich_registry`：prefix/country fallback enrichment
+- `manage.py ingest_pipeline`：8 step sequence（上面 list）+ 直升機群集 push
+- `manage.py enrich_registry`：新機入 registry；VRS standing-data 有嗰架機就即刻填登記 / 機型，冇就用 ICAO 前綴估國家
 - `manage.py backfill_reg_browser`：browser-based REG backfill（quick source）
-- `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）
-- `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country（唔會用空值覆蓋 browser / FR24 補回嘅 operator）
+- `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）。script 失敗會回非 0（launchd last exit code 睇得到）
+- `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country，冇就查 `callsign_operators`；唔會覆蓋已有嘅 operator
 - `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `callsign_routes`（VRS）同 `aircraft_route_snapshots`（FR24）揾返 per-pass FROM / TO
-- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死；`backup.dir` 有填就順手睇備份有冇過期；raw 存檔落後超過 1 日都會推
+- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死。另外各自獨立監察（各有自己 dedup）：pass 落後 raw 超過一小時、chromium process 堆積、gunicorn worker timeout、備份過期（`backup.dir` / `backup.external_marker`，兩樣都冇設定就每星期提一次）、raw 存檔落後超過 1 日、統計 cache 超過 3 小時冇更新、磁碟空間（部機同 MySQL container）、backfill job 30 分鐘冇一轉行得完、`data/django-app.log` 有新嘅 500 或者登入俾鎖、補缺口自我檢查連續失敗
 - `manage.py refresh_stats_cache`：背景預先計算 `/api/stats` 同 `/api/discover` 嘅持久 JSON 快照，原子寫入 `data/stats-cache.json`（計唔到就保留舊檔）
-- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」），最後由 VRS 更新 `callsign_routes`。`--only rotate` / `--only backup` / `--only vrs` 淨係做其中一樣
-- `manage.py import_vrs_routes`：sparse clone／更新 [VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）去 `data/vrs-standing-data/`，重建 `callsign_routes`：只留經過接收機 400 km 內嘅航線，多段航線揀最近接收機嗰段，名用「城市 (IATA)」（城市名跟 FR24 舊資料嘅寫法）。`--backfill-passes` 將 VRS 有航線嘅舊 pass 改用 VRS（改之前原值寫入 `data/route-backfill-*.jsonl.gz`），`--no-fetch` 唔上網，`--dry-run` 淨係數
+- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」），最後由 VRS 更新 `callsign_routes` 同 `callsign_operators`。`--only rotate` / `--only backup` / `--only vrs` 淨係做其中一樣
+- `manage.py import_vrs_routes`：sparse clone／更新 [VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）去 `data/vrs-standing-data/`，重建 `callsign_routes`：只留經過接收機 400 km 內嘅航線，多段航線揀最近接收機嗰段，名用「城市 (IATA)」（城市名跟 FR24 舊資料嘅寫法）。同一次會重建 `callsign_operators`（callsign 代號 → 航空公司名，揀名規則睇 `src/vrs_lookup.py`）。`--backfill-passes` 將 VRS 有航線嘅舊 pass 改用 VRS（改之前原值寫入 `data/route-backfill-*.jsonl.gz`），`--backfill-operators` 補冇航空公司名嘅舊 pass（原值寫入 `data/operator-backfill-*.jsonl.gz`），`--no-fetch` 唔上網，`--dry-run` 淨係數
+- `manage.py normalise_countries`：將 `aircraft_registry_cache` 同 `aircraft_passes` 嘅國家名統一做中文（對照表 `src/country_names.py`）。預設淨係預覽，`--apply` 先寫；改之前原值寫入 `data/country-fix-*.jsonl.gz`。冇登記嘅機唔會由 ICAO 區段估國家（多數係雜訊或者應答機設錯）
+- `manage.py unlock_login`：清走登入失敗計數，即刻解鎖
 
 過渡期：management command 全部 thin wrapper（`tracking/services/runner.py` → `subprocess.run`），裡面跑舊 `src/*.py` 嘅 logic。第二期可以慢慢 refactor 入 `tracking/services/` + `enrichment/services/` 做 import 模式。
 
@@ -175,10 +190,14 @@ done
 ## Logs / DB
 
 - `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`：6 個 launchd job 各自 stdout / stderr
+- `data/django-access.log` / `data/django-error.log`：gunicorn。access log 每行尾段係代理轉交嘅訪客 header（`cf-connecting-ip`、`x-forwarded-for`、`x-forwarded-proto`、`cf-visitor`）、處理時間（微秒）同 worker pid
+- `data/django-app.log`：Django 自己嘅警告 / 錯誤（500 嘅 traceback、CSRF 失敗、登入鎖），一行一個 JSON
 - `data/ingest.log` / `data/browser_bulk_backfill.log`：舊 script 直接寫嘅 detailed log
 - 舊 log：`*.log.1`（啱啱改名）同 `*.log.1.gz` … `*.log.3.gz`（`daily_maintenance` 壓縮，`.1.gz` 最新）
 - `data/.healthcheck_state.json`：feed watchdog 嘅 dedup state（last_alert_at + last_alerted）
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` 嘅每小時統計快照（`refresh_stats_cache` 寫，web request 只讀）
+- `data/login-throttle/`：登入失敗計數（檔案 cache，gunicorn 幾個 worker 共用）
+- `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：補缺口同接收機頁面查詢嘅狀態
 - MySQL：`127.0.0.1:3308`（`compose.yaml` 嘅 `plane-history-mysql-1`，資料喺 Docker volume `plane-history_mysql-data`），DB `plane_history`（connection info 喺 `src/config.json` 入面）
 
 ## 備份
@@ -190,6 +209,7 @@ done
 - 密碼經環境變數 `MYSQL_PWD` 帶入 container，唔會出現喺 `ps` 睇到嘅 argv；備份檔權限 0600（入面有 `auth_user` 密碼 hash 同 session）
 - 先寫暫存檔，驗過 mysqldump 尾行 `Dump completed` 同 gzip CRC 先改做正式檔名，唔會留低半截備份
 - `healthcheck_alert`：`backup.dir` 有填嘅話，目錄唔見、未有備份或者最新一份超過 36 小時都會 push（24 小時 dedup）
+- 部機以外嘅備份（例如另一個 script 每日推上 NAS）：將佢每次成功先寫嘅標記檔路徑填入 `backup.external_marker`，標記檔超過 `backup.external_max_age_hours`（預設 30）冇更新、或者搵唔到，`healthcheck_alert` 就會 push。`backup.dir` 同 `backup.external_marker` 都係空 = 資料得呢部機一份，每星期提一次
 - 手動備份：`.venv/bin/python manage.py daily_maintenance --only backup`
 - 還原：先 `launchctl bootout` ingest / backfill job，再跑下面（會 DROP 再重建備份入面嘅表，`sightings_raw` 唔郁）：
 
@@ -201,7 +221,7 @@ gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
 
 ## Web UI
 
-`web.plist` 啟動 gunicorn `:8765`（bind `0.0.0.0`，LAN 都可達）。直接開 `http://127.0.0.1:8765/` 或者 LAN `http://192.168.x.x:8765/`。
+`web.plist` 啟動 gunicorn `:8765`（bind `0.0.0.0`，LAN 都可達；worker / log 格式喺 `gunicorn.conf.py`）。直接開 `http://127.0.0.1:8765/` 或者 LAN `http://192.168.x.x:8765/`。
 
 頁面：`/`（首頁）、`/details`（搜尋 / filter / sort）、`/stats`（統計 + 長窗口發現）、`/map`（即時地圖）、`/aircraft/<hex>/`（單機歷史）、`/about`（關於 / 系統健康）、`/admin/`（Django admin，readonly tracking / editable registry cache）。三語切換（繁中 / 日 / 英）。
 
@@ -209,14 +229,24 @@ JSON API：
 - `/api/stats`：每小時快照嘅統計數據（7 日 / 24h histogram、heatmap、top 10、紀錄榜、日曆、羅盤、速度分佈、peak alt、busiest hour）
 - `/api/discover`：同一份每小時快照嘅 discovery curve、rare finds、altitude 分佈、全 DB top 10 ICAO（`/stats` 頁同時 fetch 呢條同 `/api/stats`）
 - 兩條都**淨係讀** `data/stats-cache.json`，唔會喺 request 入面跑慢 SQL；快照未生成 / 版本唔啱就回 503 `stats_cache_unavailable`，成功會帶 `X-Stats-Cache-Generated-At` header（前端攞嚟顯示快照時間）
+- `/api/stats` 嘅覆蓋圖（`coverage`）未登入攞到公開版（圓心化整到 0.05° 格），登入咗先係用接收機真座標計嗰份
 - `/api/live`：tar1090 即時飛機（地圖用，含 registry enrichment，1 秒 TTL cache）
 - `/api/aircraft?icao=`：單機歷史（registry + passes 聚合，含 per-pass FROM / TO）
-- `/api/aircraft/track?icao=&from=&to=`：單一 pass 嘅 sightings_raw 軌跡（畫 alt + gs profile chart 用）
+- `/api/aircraft/track?icao=&from=&to=`：單一 pass 嘅 sightings_raw 軌跡（畫 alt + gs profile chart 用）。`from` / `to` 必填、要帶時區、最長 12 個鐘；未登入按訪客 IP 限速（60 次／分鐘、2000 次／日）
 - `/api/today?day=&sort=&country=&operator=&type=&cat=&from=&to=`：home + details 頁用，rows + filter dropdown options（`cat` = ADS-B emitter category 分組）
 - `/api/summary?day=`：home 頁 operator breakdown + total aircraft count
 - `/api/about`：接收機 / feed 狀態
 - `/api/me`：current user info（nav 用嚟揀 login / account 顯示）
 - `/api/health`：健康檢查（200 / 503）
+
+## 測試 / lint
+
+```bash
+.venv/bin/python manage.py test    # 全部係 SimpleTestCase，唔會起 test database
+uvx ruff check .                   # 規則喺 ruff.toml
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）每次 push / PR 都會跑呢兩樣，config 用 `src/config.example.json`。
 
 ## 備註
 

@@ -1,0 +1,51 @@
+# 每次 push／PR 跑 test 同 ruff。
+# test 全部係 SimpleTestCase，唔會起 test database，所以唔使 MySQL service。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+      - name: 裝 dependencies
+        run: pip install -r requirements.txt
+      # 真 config（secret、LAN IP）唔入 git；settings 同 test 用 sample 就夠
+      - name: 用 sample config
+        run: cp src/config.example.json src/config.json
+      - name: 跑 test
+        run: python manage.py test
+
+  ruff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      # 版本寫死：ruff 出新 rule 唔好令 CI 無端端紅
+      - name: 裝 ruff
+        run: pip install ruff==0.17.8
+      - name: ruff check
+        run: ruff check .

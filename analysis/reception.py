@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from common import (INK, INK2, JST, KNOWN_LOW_DAYS, MUTED, OUT, SERIES, STATUS, dist_bearing,
+from common import (INK, JST, KNOWN_LOW_DAYS, MUTED, OUT, SERIES, STATUS, dist_bearing,
                     load_passes, load_raw, note, save_fig, setup_matplotlib, write_json)
 
 TOPIC = 'reception'

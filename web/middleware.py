@@ -14,7 +14,6 @@ Accept-Language（lang_code context processor 嗰邊都係同一優先次序）�
 from django.conf import settings
 from django.http import HttpResponse, HttpResponsePermanentRedirect
 
-
 LANG_TO_DJANGO = {'jp': 'ja', 'hk': 'zh-hant', 'en': 'en'}
 
 

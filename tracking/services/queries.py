@@ -22,7 +22,6 @@ from tracking.services.military import sql_military_condition
 
 from .incidents import detect_heli_cluster
 
-
 # /details page sort 用嘅 ORDER BY whitelist，唔可以畀 user 直接傳 SQL。
 ALLOWED_SORTS = {
     'last_seen': 'last_seen DESC',
@@ -213,7 +212,7 @@ def query_dashboard():
     # 2) chromium headless 數量（renderer leak 試過堆到 59 個食 5.6GB，正常 6-12 個）
     try:
         ps_out = subprocess.check_output(['ps', '-axo', 'rss=,comm='], text=True, timeout=5)
-        rss = [int(l.split(None, 1)[0]) for l in ps_out.splitlines() if 'chrome-headless-shell' in l]
+        rss = [int(line.split(None, 1)[0]) for line in ps_out.splitlines() if 'chrome-headless-shell' in line]
         out['chrome'] = {'count': len(rss), 'rss_mb': round(sum(rss) / 1024)}
     except Exception:
         out['chrome'] = {'count': None, 'rss_mb': None}

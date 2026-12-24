@@ -26,7 +26,6 @@ from django.db import connection
 from tracking.services.queries import query_live
 from tracking.services.runner import run_script
 
-
 PIPELINE = [
     ('ingest.py', ['--once'], 30, False),                  # script, args, timeout, lenient
     # 容錯：由接收機嘅歷史快照補返斷咗嗰幾分鐘（config gap_fill.mode，預設關）。要喺 build_passes 同

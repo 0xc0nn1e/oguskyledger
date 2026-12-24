@@ -35,6 +35,7 @@ from tracking.services import country_fix, maintenance, queries, stats_cache
 class PassPipelineTests(SimpleTestCase):
     def test_建立失敗會向排程報錯同保留原始資料(self):
         from django.core.management.base import CommandError
+
         from tracking.management.commands import ingest_pipeline
 
         command = ingest_pipeline.Command()
@@ -464,6 +465,7 @@ class RawArchiveTests(SimpleTestCase):
 
     def test_備份_SQL_拆返原本嘅值(self):
         import json
+
         from pymysql.converters import escape_item
         raw = json.dumps({'hex': 'abc123', 'note': "a,b) (c\\d 'q' \"dq\"\n日本", 'gs': 429.9},
                          ensure_ascii=False)

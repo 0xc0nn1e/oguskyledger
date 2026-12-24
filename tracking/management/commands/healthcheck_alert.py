@@ -45,7 +45,6 @@ from src import gap_fill, raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
 from tracking.services import maintenance, stats_cache
 
-
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
 ERROR_LOG = Path(settings.BASE_DIR) / 'data' / 'django-error.log'
 THRESHOLD_MIN = 60       # 超過 60 分鐘冇 ingest 就 alert
