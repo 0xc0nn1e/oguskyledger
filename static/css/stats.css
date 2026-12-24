@@ -186,6 +186,102 @@
   .cov-toggle { float:none; display:flex; margin:8px 0 0; }
 }
 
+/* ===== 接收健康度（stats-forecast.js）=====
+   狀態色只落喺符號（.g）度，旁邊一定有文字；字照用平時嘅字色。 */
+.fc-head { display:flex; gap:22px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.fc-score .val { font-size:40px; line-height:1; color:var(--mint); }
+.fc-state { margin-top:8px; font-size:11px; letter-spacing:1px; color:var(--mint-light); white-space:nowrap; }
+.fc-state .g { margin-right:6px; color:var(--muted); }
+.fc-ok .g { color:var(--mint); }
+.fc-watch .g { color:var(--amber); }
+.fc-degraded .g { color:var(--coral); }
+.fc-text { flex:1; min-width:220px; font-size:12px; line-height:1.7; color:var(--mint-light); }
+.fc-sub, .fc-readout, .fc-missing, .fc-note { font-size:10px; letter-spacing:0.5px; color:var(--x-muted); }
+.fc-readout { margin-top:6px; min-height:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.fc-missing, .fc-note { margin-top:8px; line-height:1.7; }
+.fc-missing summary { cursor:pointer; }
+.fc-missing summary:hover { color:var(--muted); }
+/* 個圖由 JS 按實際闊度畫（1 單位＝1px）：手機同桌面啲字一樣大 */
+.fc-chart { width:100%; }
+.fc-svg { display:block; max-width:100%; touch-action:pan-y; }
+.fc-svg:focus { outline:none; }
+.fc-svg:focus-visible { outline:1px solid var(--amber); outline-offset:2px; }
+.fc-svg .axis { stroke:rgba(127,255,212,0.12); stroke-width:0.8; }
+.fc-svg .tick, .fc-svg .ref-lbl { fill:var(--x-muted); font-size:10px; font-family:inherit; }
+#fc-health-svg .ref-lbl { fill:var(--muted); }
+.fc-svg .line { fill:none; stroke:var(--mint); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+#fc-health-svg .area { fill:rgba(127,255,212,0.10); }
+#fc-health-svg .ref { stroke:var(--muted); stroke-width:1.5; stroke-dasharray:6 4; }
+.fc-svg .end { fill:var(--mint); stroke:var(--bg); stroke-width:2; }
+.fc-svg .cross { stroke:var(--amber); stroke-width:1; }
+.fc-svg .cross-dot { fill:var(--amber); stroke:var(--bg); stroke-width:2; }
+.fc-svg .val { fill:var(--mint-light); font-size:10px; font-family:inherit; }
+@media (max-width:700px) {
+  .fc-head { gap:12px; }
+  .fc-score .val { font-size:32px; }
+}
+
+/* ===== 就嚟飛過預告（一行一班；狀態色只落喺符號度）===== */
+.fc-up .fc-sub { margin-bottom:8px; }
+.fc-up .rtable td { vertical-align:top; }
+.fc-up .rtable td.t { font-variant-numeric:tabular-nums; color:var(--mint); }
+.fc-up .rtable td.t .pm, .fc-up .rtable .rt { color:var(--muted); }
+/* 頭兩欄縮到啱啱夠闊，狀態食晒其餘嘅位：唔好將三欄平均攤開成個面板咁闊 */
+.fc-up > .rtable .t, .fc-up > .rtable .f { width:1%; padding-right:22px; }
+.fc-up .rtable td.s { white-space:normal; }
+.fc-up .rtable .x { margin-left:12px; font-size:10px; color:var(--muted); }
+@media (max-width:700px) {
+  .fc-up > .rtable .t, .fc-up > .rtable .f { padding-right:10px; }
+  .fc-up .rtable .x { display:block; margin:2px 0 0; }
+}
+.fc-up .rtable tr.day th { padding-top:10px; color:var(--muted); }
+.fc-up .g { margin-right:6px; color:var(--muted); }
+.fc-up .fc-ok .g { color:var(--mint); }
+.fc-up .fc-watch .g { color:var(--amber); }
+.fc-up details .rtable { margin-top:6px; width:auto; }
+
+/* ===== 冇航線班次估目的地區域（stats-forecast.js）=====
+   得幾行數，用表唔用圖。表唔好攤到成個面板咁闊：數字貼住區域名先易對。 */
+.fc-dest > .rtable { width:auto; min-width:min(100%, 420px); margin-top:4px; }
+/* 區域名係行標題（th），但睇落要同數字一樣大：唔用欄標題嗰種細字、闊字距 */
+.fc-dest .rtable th[scope=row] { text-align:left; font-size:11px; font-weight:normal; letter-spacing:normal; text-transform:none; color:var(--mint-light); padding:6px 8px; border-bottom:var(--row-div); white-space:nowrap; }
+.fc-dest .rtable td { font-variant-numeric:tabular-nums; }
+.fc-dest .rtable td.n { color:var(--mint); }
+.fc-dest .rtable th.r, .fc-dest .rtable td.r { padding-left:22px; }
+@media (max-width:700px) {
+  .fc-dest .rtable th[scope=row] { white-space:normal; font-size:10px; padding:4px 6px; }
+  .fc-dest .rtable th.r, .fc-dest .rtable td.r { padding-left:8px; }
+}
+
+/* ===== 每小時流量預測（stats-forecast.js）=====
+   柱＝實際（mint 調淡）、階梯線＝預測（amber）、淺色帶＝預測範圍。兩樣嘢形狀唔同，唔係淨靠顏色分。 */
+.fc-legend { display:flex; gap:16px; flex-wrap:wrap; margin:8px 0; font-size:10px; letter-spacing:0.5px; color:var(--muted); }
+.fc-legend span { display:inline-flex; align-items:center; gap:6px; }
+.fc-legend .sw { display:inline-block; width:14px; height:10px; }
+.fc-legend .sw.bar { background:rgba(127,255,212,0.55); border-radius:2px 2px 0 0; }
+.fc-legend .sw.fline { height:0; border-top:2px solid var(--amber); }
+.fc-legend .sw.band { background:rgba(245,217,111,0.2); }
+#fc-traffic-svg .bar { fill:rgba(127,255,212,0.55); }
+#fc-traffic-svg .bar.part { fill:rgba(127,255,212,0.25); }      /* 未完嗰個鐘 */
+#fc-traffic-svg .bar.dark { fill:var(--x-muted); }              /* 斷線嗰個鐘：個數唔係流量 */
+#fc-traffic-svg .band { fill:rgba(245,217,111,0.13); }
+#fc-traffic-svg .fline { fill:none; stroke:var(--amber); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+#fc-traffic-svg .hi { fill:rgba(127,255,212,0.08); }
+
+/* ===== 高空風（stats-forecast.js）=====
+   左：各高度嘅風速（橫條）同風向（箭嘴）；右：近 28 日每日急流強度。窄嘅時候上下排。
+   得一個數列，唔使圖例；急流嗰層用實色，其餘調淡，隔籬寫埋數值。 */
+.fc-winds-cols { display:flex; gap:14px 28px; flex-wrap:wrap; align-items:flex-start; }
+.fc-winds-col { flex:1 1 320px; min-width:0; }
+.fc-winds-col .fc-sub { margin-bottom:8px; line-height:1.6; }
+.fc-winds .fc-readout { min-height:28px; line-height:1.4; }      /* 讀數可以有兩行：預留位，唔好推郁下面嘅嘢 */
+@media (max-width:700px) { .fc-winds .fc-readout { min-height:42px; } }
+.fc-score .unit { margin-left:5px; font-size:14px; color:var(--mint-light); }
+#fc-winds-svg .bar { fill:rgba(127,255,212,0.45); }
+#fc-winds-svg .bar.jet { fill:var(--mint); }
+#fc-winds-svg .arrow { fill:var(--mint-light); }
+#fc-winds-svg .hi { fill:rgba(127,255,212,0.08); }
+
 /* 軍機榜嘅摘要一行（架數 · 通過次數）。擺喺 TOP 10 上面，
    低數字都要出 —— 淨係得個空榜嘅話分唔清「冇軍機」定「壞咗」。 */
 .mil-sum {

@@ -172,11 +172,11 @@ def _scrub(line):
 
 
 # Dashboard 睇嘅 launchd job（同 src/healthcheck.py 一致）
-_DASH_JOBS = ['ingest', 'backfill', 'healthcheck', 'stats-cache', 'maintenance', 'web']
+_DASH_JOBS = ['ingest', 'backfill', 'healthcheck', 'stats-cache', 'maintenance', 'forecast', 'web']
 # 出畀 dashboard 嘅 error log（只 basename，唔出絕對路徑；StandardErrorPath 先有 traceback）
 _DASH_LOGS = [
     'django-ingest.err', 'django-backfill.err', 'django-stats-cache.err',
-    'django-maintenance.err', 'django-healthcheck.err', 'django-web.err', 'django-error.log',
+    'django-maintenance.err', 'django-healthcheck.err', 'forecast.err', 'django-web.err', 'django-error.log',
     'django-app.log',   # 網站自己嘅 log：500 嘅 traceback、登入錯太多次俾鎖
 ]
 

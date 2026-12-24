@@ -18,7 +18,7 @@ print('plane-history healthcheck')
 print('=' * 60)
 
 # Django 遷移後 supervisor 已拆做獨立 launchd job（maintenance 每日 04:30 先行一次）
-LAUNCHD_JOBS = ['backfill', 'healthcheck', 'ingest', 'maintenance', 'stats-cache', 'web']
+LAUNCHD_JOBS = ['backfill', 'forecast', 'healthcheck', 'ingest', 'maintenance', 'stats-cache', 'web']
 
 # uid 攞唔到都唔好炸死成個 healthcheck，後面 DB / log 檢查照行
 try:
@@ -120,6 +120,20 @@ try:
 except Exception as e:
     print(f'補缺口: ERROR {type(e).__name__}')
 
+# 接收健康度（forecast job 每 5 分鐘寫 data/ml/health.json；規則喺 forecast/health.py）
+try:
+    health = json.loads((BASE_DIR / 'data' / 'ml' / 'health.json').read_text(encoding='utf-8'))
+    generated = datetime.fromisoformat(health['generated_at'].replace('Z', '+00:00'))
+    age_min = (datetime.now(timezone.utc) - generated).total_seconds() / 60
+    score = '—' if health.get('score') is None else f"{health['score'] * 100:.0f}%"
+    tag = '警告' if age_min > 20 or health.get('level') == 'degraded' else 'OK'
+    print(f"接收健康度: {tag} {health.get('state')}，分數 {score}（應見 {health.get('expected', '—')} "
+          f"見到 {health.get('seen', '—')}），{age_min:.0f} 分鐘前更新")
+except FileNotFoundError:
+    print('接收健康度: 未有 data/ml/health.json（forecast job 未裝或者未行過）')
+except Exception as e:
+    print(f'接收健康度: ERROR {type(e).__name__}')
+
 # django-web.log 係 gunicorn stdout，設計上長期 0 byte，唔擺入嚟以免似 false alarm；
 # web 嘅實際 log 係 access / error。每個 job 嘅 *.err（launchd StandardErrorPath）
 # 全部要睇——management command 起唔到身 / traceback 係落呢度，唔係 *.log
@@ -127,6 +141,7 @@ for name in ['data/django-ingest.log', 'data/django-backfill.log',
               'data/django-healthcheck.log', 'data/browser_bulk_backfill.log',
               'data/django-stats-cache.log', 'data/django-maintenance.log',
               'data/django-access.log', 'data/django-error.log', 'data/django-app.log',
+              'data/forecast.log', 'data/forecast.err',
               'data/django-ingest.err', 'data/django-backfill.err',
               'data/django-healthcheck.err', 'data/django-stats-cache.err',
               'data/django-maintenance.err', 'data/django-web.err']:

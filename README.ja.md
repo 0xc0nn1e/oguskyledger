@@ -72,6 +72,11 @@ push.connie.hk (HMAC)
 - **毎日の珍客ランキング**：トップページに「本日の珍客」リスト（`/api/rare`、直近 14 日分を選択可）。機体・機種・航空会社・登録国が過去に何日見られたかで珍しさを採点し、少ないほど高得点。新機種・新しい航空会社は必ず上位に来る。`refresh_stats_cache` が毎時事前計算し（`tracking/services/rare_ranking.py`）、web は `data/rare-ranking.json` を読むだけ
 - **年間まとめ**：`/year/<年>/`（`/year/` は最新の年へ移動）で 1 年分を 1 ページに集約：便数・機体数・機種・運航会社・登録国の合計、最も忙しかった日、機体数が最多の日、最高高度・最速・最長滞在・最遠距離、月別の便数、年間カレンダー、よく来る機体と珍しい機体／機種／運航会社、路線と登録国の TOP 10、時間帯別、米軍機。`daily_maintenance` が毎日事前計算し（`tracking/services/year_review.py`）、web は `data/year-review/<年>.json` を読むだけ。最遠距離は `data/raw-archive/` と受信機履歴ミラー（`data/globe_history/`、ある場合）の位置から計算し、公開版カバレッジ図と同じく 0.05° グリッドに丸めた位置だけを使う。公開するのは整数 km のみで、方位も座標も出さない
 - **Feed watchdog**：15 分ごとに `MAX(sightings_raw.seen_at)` を check、1 時間以上 update が無ければ DB / tar1090 のどちらが落ちたか push alert。同じ job で pass の遅れ、バックアップ、raw アーカイブ、統計 cache、ディスク容量、backfill job、サイトの 500 / ログインロック、ギャップ補完のセルフチェックも監視（下の `healthcheck_alert` を参照）
+- **受信ヘルス**：`/stats` 上部のパネルに「この時間帯に見えるはずの常連便のうち、実際に何便見えたか」と 24 時間の推移を表示。常連＝直近の参考日 14 日のうち 10 日以上で観測したコールサイン（受信低下や受信断が合計 3 時間を超えた「不良日」は参考にしないので、障害に合わせて基準が縮むことはない）。観測率が 60% を下回り、直近 60 分の通過数も平常の 8 割未満、という状態が 45 分続くと「受信低下」。feed watchdog では見えない「row は入り続けるが遠い機体だけ静かに消える」ケース（アンテナ、給電線、受信機ソフト）を補う。純粋な統計で、独立した forecast job が 5 分ごとに計算（`forecast/`、Django は import しない）、web は `data/ml/health.json` を読むだけ。デフォルトでは push しない：`forecast.reception_alert` を有効にすると push（00:00〜07:00 JST は送らない。feed 自体が止まった場合は feed watchdog に任せ、二重には鳴らさない）
+- **まもなく通過**（ログイン時のみ）：`/stats` の受信ヘルスの下に、有効な callsign 通知ルールに合う便を 3 時間前から 20 時間後まで一覧表示：通過予測時刻（± 範囲）、通過済み（何分早い／遅い）、範囲を過ぎても未観測のいずれか。予測範囲が受信断と重なった場合は「不明」と表示し、遅延とは扱わない。予測時刻は同じコールサイン・同じダイヤ期間の直近 28 日の通過時刻の中央値、範囲は ± max(8 分, 2.75 × MAD) で、便が現れた場合は約 8 割が範囲内に収まる。直近 14 日の出現率が 7 割未満の便は表示しない。同じ機体が折り返す便は、前の便（直近 28 日の 6 割以上で同じコールサイン）が通過した後、その早着・遅れに合わせて補正する（0.6 倍）。純粋な統計で、この受信機が自分で見たデータだけを使う。予測と実績を毎日記録し、パネルに直近 28 日と便ごとの精度を表示。現時点では一覧のみで、事前通知はなし
+- **時間帯別便数の予測**：`/stats` の「直近 24 時間」ヒストグラムの下のパネルで、今日の時間帯ごとの実績（棒）に予測（階段状の線）と予測範囲（薄い帯）を重ねて表示。パネル見出しのボタンで明日に切り替え。予測＝直近 4 回の同じ曜日（日本の祝日は日曜扱い。祝日は `holidays` パッケージから年ごとに求め、ハードコードしない）・同じ時間帯の中央値で、最大 6 週間さかのぼる。「不良日」と受信断の時間帯は参考にしない。範囲は参考日の最小〜最大を 10% 広げたもの。オフラインで gradient boosting も試したが 1 時間あたり約 1 便しか改善しなかったため、統計版のみ。forecast job が予測と実績を毎日記録し（`data/ml/traffic-log.jsonl`）、パネル下部に直近 28 日の 1 時間あたり平均誤差と、範囲内に収まった時間帯の割合を表示
+- **上空の風**：`/stats` のパネルで、航空機が自ら送信している風（受信機がデコードした `ws`／`wd`）から高度別の風速と風向を表示。2,000 ft ごとの層で、横棒が風速、矢印が風の吹いていく向き、20,000 ft 以上で最も強い層をジェット気流として表示。隣に直近 28 日の日別ジェット気流の強さ。予報ではなく観測値：各層は東西・南北成分の中央値で、観測 20 件・5 機以上で表示し、旋回中の機体は除外。昼は直近 6 時間、便の少ない夜は自動で 12 または 24 時間に広げる。オフラインでラジオゾンデと比較した誤差は約 13 kt
+- **路線不明便の目的地推定**（シャドー運用：`forecast.dest.publish` を有効にするまではログイン時のみ表示）：便名コールサインはあるが路線が無い通過について、機体ページの通過履歴の到着地欄に、推定した目的地の**地域**を「≈ 地域」（斜体）で表示する（例：「≈ 北米」）。`/stats` には直近 28 日に地域ごとに何便推定したかと自己チェックの結果を示すパネルがある。推定するのは地域までで、空港は推定しない。推定を DB に書き込むことも、本物の路線として表示することもない。情報源は 2 つで、どちらも単純な統計：① VRS にそのコールサインの路線はあるが、路線が取り込みの上限（400 km）より受信機から遠い場合。路線が 2,000 km 以内で、その通過の飛行方向が路線と合っていれば（目的地へ向かい、出発地から離れる向き。それぞれ 60° 以内）採用する。② VRS に無いコールサインは、路線のある便から作った対応表（針路 × 受信範囲を出る方位 × 上昇／水平／降下 × 高度帯）を使う。セルは 30 件以上あり、95% 以上が同じ地域へ向かう場合のみ使い、さらにその地域がホールドアウト検証（航空会社ごと除外）で 9 割以上当たる場合に限る。自己チェックに通らない情報源は自動的に推定を止める。推定するのは終わった通過だけ（最後に受信してから 20 分後。途中までの航跡では推定を誤るため）で、再構築は 1 時間ごとなので、推定が出るのは通過が終わってからおよそ 20〜80 分後
 - MySQL に書き込み
 - macOS launchd で自動実行
 
@@ -100,6 +105,7 @@ cp src/config.example.json src/config.json
 - `fr24.enabled`：FR24 の照会を再び有効にする（デフォルトは off）
 - `gap_fill.mode`：`off`（デフォルト）/ `dry-run`（何を補完するか報告するだけで DB には書かない）/ `fill`
 - `globe_history`：受信機の heatmap 履歴のローカルミラー。`enabled`（デフォルト `false`）を有効にするまでコピーしない。`base_url` が空なら `source.aircraft_json_url` から導出（`…/globe_history/`）。`start_date` はどこまで遡って補完するか。`rate_per_sec`（デフォルト 3、上限 5）と `max_requests`（デフォルトは一晩 3000 件、0 = 無制限）は受信機へのリクエスト制限。`alert` を有効にすると、二晩続けて新しいファイルが取れない場合に push する。`track_source` は `/aircraft/<icao>/` の航跡をどこから描くか（`auto`（デフォルト）：その pass のミラーが揃っていればミラーの 15 秒位置、`fallback`：raw が削除済みの場合のみ、`off`：使わない）。`public`（デフォルト `false`）を有効にすると未ログインでもミラーの航跡が見える
+- `forecast.enabled`（デフォルト `false`）：forecast job を入れたら有効にする。`healthcheck_alert` が job の停止を監視するようになる（`data/ml/health.json` が 1 時間以上更新されないと push）。`forecast.reception_alert`（デフォルト `false`）：有効にすると「受信低下」になった時に push、復帰時にも 1 回通知。無効のあいだはシャドーモードで、job は計算と記録（`data/ml/health-YYYY-MM.jsonl` の `would_alert`）だけ行い、push はしない。`forecast.dest.publish`（デフォルト `false`）：目的地の推定を公開するかどうか。無効のあいだはシャドー運用で、job は計算を続け、ログイン時のみ表示される（`/stats` のパネルと機体ページの「≈」）。有効にするとすべての訪問者に表示される。変更後は web の再起動が必要
 - `backup.external_marker` / `backup.external_max_age_hours`：このマシン以外で取るバックアップ（下記「バックアップ」）
 
 MySQL は repo の `compose.yaml` で起動する（MySQL 8.4、container `plane-history-mysql-1`、`127.0.0.1:3308` のみで待ち受け、再起動後は自動で立ち上がる）。パスワードファイルは git に入れない `secrets/` に置く：
@@ -132,7 +138,7 @@ python3.14 -m venv .venv
 .venv/bin/python manage.py refresh_stats_cache
 ```
 
-## 自動実行（launchd · 6 つの plist）
+## 自動実行（launchd · 6 つの plist と任意の forecast）
 
 ```bash
 cp com.connie.plane-history.{web,ingest,backfill,healthcheck,stats-cache,maintenance}.plist ~/Library/LaunchAgents/
@@ -149,6 +155,9 @@ done
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | `/api/stats` + `/api/discover` の永続 snapshot と毎日の珍客ランキング（`/api/rare`）を事前計算 | StartInterval=3600 |
 | `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL バックアップ + VRS 航路／航空会社名の更新 + 受信機履歴のミラー + 年間まとめ | 毎日 04:30 |
+| `.forecast`（任意） | `.venv-analysis/bin/python -m forecast tick`：受信ヘルス、通過予測、時間帯別便数の予測、上空の風、目的地推定（Django を通さない、DB 接続は読み取り専用） | StartInterval=300 |
+
+`.forecast` はオフライン分析用の venv（`uv venv .venv-analysis && uv pip install -p .venv-analysis -r analysis/requirements.txt`）で動かし、production の `.venv` には触れない。plist は他の interval job と同じ書き方：`ProgramArguments` は `.venv-analysis/bin/python`、`-m`、`forecast`、`tick`、`StartInterval` は 300、stdout / stderr は `data/forecast.log` / `data/forecast.err`。入れたら `forecast.enabled` を `true` にする。
 
 `ingest_pipeline` 内の sequence：
 
@@ -183,11 +192,14 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill、`registration / country / aircraft_type / operator` 欠けの ICAO を掃いて DB に書き戻し、補完後 HKE / Hong Kong Express かつ callsign ブロードキャスト済みなら `HKE confirm` push（1 日 1 回）。script が失敗したら非ゼロで終了する（launchd の last exit code で分かる）
 - `manage.py enrich_operator`：flight prefix で operator / operator_country を補完し、無ければ `callsign_operators` を引く。既にある operator は上書きしない
 - `manage.py build_passes`：20 分 gap で passes 集計；同時に `callsign_routes`（VRS）と `aircraft_route_snapshots`（FR24）で per-pass FROM / TO を復元
-- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。そのほか個別に監視（それぞれ独自の dedup）：pass が raw より 1 時間以上遅れている、chromium process の溜まり、gunicorn worker timeout、バックアップの期限切れ（`backup.dir` / `backup.external_marker`。どちらも未設定なら週 1 回通知）、raw アーカイブの 1 日以上の遅れ、統計 cache が 3 時間以上更新されない、ディスク容量（マシンと MySQL container 内）、backfill job が 30 分間 1 回も完走しない、`data/django-app.log` に新しい 500 やログインロック、ギャップ補完セルフチェックの連続失敗、受信機履歴のミラーが二晩続けて新しいファイルを取れていない（`globe_history.alert`、デフォルトは off）
+- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。そのほか個別に監視（それぞれ独自の dedup）：pass が raw より 1 時間以上遅れている、chromium process の溜まり、gunicorn worker timeout、バックアップの期限切れ（`backup.dir` / `backup.external_marker`。どちらも未設定なら週 1 回通知）、raw アーカイブの 1 日以上の遅れ、統計 cache が 3 時間以上更新されない、ディスク容量（マシンと MySQL container 内）、backfill job が 30 分間 1 回も完走しない、`data/django-app.log` に新しい 500 やログインロック、ギャップ補完セルフチェックの連続失敗、受信機履歴のミラーが二晩続けて新しいファイルを取れていない（`globe_history.alert`、デフォルトは off）、forecast job の停止（`forecast.enabled`）、「受信低下」への変化と復帰（`forecast.reception_alert`、デフォルトは off）
 - `manage.py refresh_stats_cache`：`/api/stats` と `/api/discover` の永続 JSON snapshot をバックグラウンドで事前計算し、`data/stats-cache.json` へアトミックに書き込み（計算失敗時は旧ファイルを保持）。続けて直近 14 日分の珍客ランキングを計算し `data/rare-ranking.json` へ書き込む。2 つは独立しており、片方が失敗してももう片方は更新される。`--only stats` / `--only rare` で片方だけ実行
 - `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）、続けて VRS から `callsign_routes` と `callsign_operators` を更新、続けて受信機の heatmap 履歴をコピー（`sync_globe_history`）、最後に年間まとめを再計算。`--only rotate` / `--only backup` / `--only vrs` / `--only globe` / `--only year` でどれか一つだけ実行
 - `manage.py sync_globe_history`：受信機の `globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`（UTC の 30 分ごとに 1 ファイル）を `data/globe_history/` にコピーする。新しい順に取得し、ファイルごとに検証（gzip、レコード長、時刻がその 30 分に収まること）してから保存、保存済みのファイルは決して上書きしない。いつ中断しても再開でき、受信機側に無い slot は `mirror-state.json` に記録して再取得しない。`globe_history.enabled` が off なら `globe_history_skipped` を出すだけ（`--force` で実行）。`--max-requests 0` で履歴を一度に補完（約 12,800 リクエスト、毎秒 3 件で約 70 分。1 回の実行は最長 30 分で止まり、次回が続きから再開）。`--probe` は受信機のファイルが想定どおりかを読み取りのみで確認、`--verify-db` はミラーの 1 slot を `sightings_raw` と突き合わせ、`--retry-bad` は検証に失敗した slot を再試行。実行後、そろった日（48 slot すべて確定）を全期間カバレッジ用の `data/coverage-history.json` に追加する。`--no-sync` はこの処理だけを行い、ネットワークには触れない。形式は `tracking/services/globe_heatmap.py` を参照
 - `manage.py refresh_year_review`：年間まとめを計算して `data/year-review/<年>.json` に書き込む（データのある最初の年から今年まで。今年は前日分まで）。年が終わると翌年 1 月 8 日以降はその年を確定とし、毎日の再計算をやめる。過去データを補完した後に再計算したいときは `--force`。`--year 2026` で 1 年分だけ計算
+- `.venv-analysis/bin/python -m forecast tick`：forecast job を 1 回実行（launchd が 5 分ごと）：`aircraft_passes` から受信ヘルス・時間帯別便数の予測・通過予測（`push_rules` と `callsign_routes` も読む）を、`sightings_raw` から上空の風を計算し、さらに 1 時間に 1 回、路線の無い便の目的地の地域を推定して（`callsign_routes`、`sightings_raw` の直近 28 日の位置、`data/vrs-standing-data/`、`config.json` の受信機位置を読む。位置が未設定、または VRS データが無い場合は自動でスキップ）、`data/ml/` に書き込む。DB 接続は read-only。初回は直近 60 日を自分で再生して「不良日」を判定し、数日止まっていた場合はまとめて追いつく。`--now 2026-12-23T12:00`（その時刻として実行、過去データの確認用）、`--out <ディレクトリ>`（別の場所に書く）、`--only health,traffic`（指定したものだけ実行）
+- `.venv-analysis/bin/python -m forecast backtest --from YYYY-MM-DD --to YYYY-MM-DD`：過去の pass でヘルスのルールを再生し、何回鳴るか、どの日が不良日か、旧ルール（60 分間 pass 無し）との比較を表示。読み取りのみで何も書かない。`--step 15` で tick 間隔を変更（デフォルト 5 分）
+- `.venv-analysis/bin/python -m forecast status`：現在の `health.json` の要約を表示
 - `manage.py import_vrs_routes`：[VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）を `data/vrs-standing-data/` に sparse clone／更新し、`callsign_routes` を再構築：受信機から 400 km 以内を通る航路だけを残し、複数区間の航路は受信機に一番近い区間を選び、空港名は「都市 (IATA)」（都市名は FR24 の旧データの表記に合わせる）。同じ実行で `callsign_operators`（callsign の符号 → 航空会社名。名前の選び方は `src/vrs_lookup.py`）も再構築する。`--backfill-passes` で VRS に航路がある過去の pass を VRS に置き換え（元の値は先に `data/route-backfill-*.jsonl.gz` へ書き出す）、`--backfill-operators` で航空会社名の無い過去の pass を補完（元の値は `data/operator-backfill-*.jsonl.gz` へ）、`--no-fetch` はネットに出ない、`--dry-run` は件数を数えるだけ
 - `manage.py normalise_countries`：`aircraft_registry_cache` と `aircraft_passes` の国名を中国語に統一（対照表は `src/country_names.py`）。デフォルトはプレビューのみで、`--apply` で書き込む。変更前の値は先に `data/country-fix-*.jsonl.gz` へ書き出す。登録記号の無い機体は ICAO ブロックから国を推定しない（ほとんどがノイズか設定ミスのトランスポンダ）
 - `manage.py seed_first_seen`：`aircraft_passes` と registry から `first_seen` テーブルを作成（機体・機種・航空会社コードごとの初受信記録。「初飛来」push が何が新しいかを判断するのに使う）。既定はプレビューのみ、`--apply` で書き込み。何度実行しても不足分だけ追加
@@ -200,6 +212,7 @@ done
 ## Logs / DB
 
 - `data/django-{web,ingest,backfill,healthcheck,stats-cache,maintenance}.{log,err}`：6 つの launchd job それぞれの stdout / stderr
+- `data/forecast.log` / `data/forecast.err`：forecast job の stdout（1 行 1 JSON：tick ごとに 1 行、ほかに `baselines_built`、`day_closed`、`traffic_built`、`winds_daily`、`passes_built`、`dest_built`、`task_failed`）/ stderr
 - `data/django-access.log` / `data/django-error.log`：gunicorn。access log の各行の末尾は、プロキシが渡してくる訪問者の header（`cf-connecting-ip`、`x-forwarded-for`、`x-forwarded-proto`、`cf-visitor`）、処理時間（マイクロ秒）、worker pid
 - `data/django-app.log`：Django 自身の警告 / エラー（500 の traceback、CSRF 失敗、ログインロック）、1 行 1 JSON
 - `data/ingest.log` / `data/browser_bulk_backfill.log`：旧 script が直接書く detailed log
@@ -212,6 +225,7 @@ done
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：ギャップ補完と受信機ページ照会の状態
 - `data/globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`：受信機の heatmap 履歴のミラー（`sync_globe_history` が書き、内容は受信機側と同一。年間約 150 MB）。同じディレクトリの `mirror-state.json` は受信機側に無い slot と前回の実行結果を記録する
 - `data/coverage-history.json`：全期間カバレッジ図の日別集計（各日・各方位の最遠距離。`sync_globe_history` が書き、`refresh_stats_cache` が読む。配信はしない）。単独の飛び点は数えない（同じ機体の連続 2 点、または 2 機目による裏付けが必要）。過去の日は計算時の `receiver.lat` / `lon` のまま。座標を変えて再計算したいときは、このファイルを改名してから `manage.py sync_globe_history --no-sync` を実行する
+- `data/ml/`：forecast job の出力（書くのはこの job だけ）。`health.json`（受信ヘルス、`/api/forecast` が読む）、`state.json`（状態機械と当日の累計）、`baselines.json`（昨日と今日の常連表、今日の通過数の参考。毎日最初の tick で再構築）、`days.jsonl`（日ごとの集計：受信低下と受信断の分数、不良日かどうか。追記のみ）、`health-YYYY-MM.jsonl`（tick ごとに 1 行、`would_alert` 付き）、`traffic.json`（今日と明日の時間帯別予測と範囲、今日の経過済み時間帯は実績付き。`/api/forecast` が読む）、`traffic-base.json`（予測そのもの。毎日最初の tick で再構築）、`traffic-log.jsonl`（1 日 1 行の予測対実績。追記のみ）、`winds.json`（現在の高度別の風とジェット気流。`/api/forecast` が読む）、`winds-daily.jsonl`（1 日 1 行のジェット気流の強さ。追記のみ）、`pass-forecast.json`（通知ルールに合う便の通過予測と現在の状況。`/api/forecast` が読む）、`pass-base.json`（昨日・今日・明日の全常連便の予測時刻と前の便の対応表。毎日最初の tick で再構築）、`pass-log.jsonl`（予測 1 件につき 1 行の予測対実績。一昨日分まで記録、追記のみ。初回は直近 28 日分を補い、新しく追加したルールは追加した日から記録）、`dest.json`（直近 28 日の路線の無い便について推定した目的地の地域と自己チェックの結果。1 時間ごとに再構築。`/api/forecast` が要約を、`/api/aircraft` が通過ごとの推定を読む）、`dest-log.jsonl`（推定 1 件につき 1 行：日付、pass、コールサイン、地域、情報源。昨日分まで記録（日付が変わって 1 時間後に締める。深夜 0 時前後の通過が終わるのを待つため）、追記のみ。初回は直近 28 日分を補い `seeded` を付ける。後からそのコールサインに `callsign_routes` の路線が付いたら答え合わせに使う）。どの出力にも位置・距離・方位は含まない
 - MySQL：`127.0.0.1:3308`（`compose.yaml` の `plane-history-mysql-1`、データは Docker volume `plane-history_mysql-data`）、DB `plane_history`（connection info は `src/config.json`）
 
 ## バックアップ
@@ -246,8 +260,9 @@ JSON API：
 - `/api/stats` のカバレッジ図（`coverage` は直近 30 日、`coverage_all` は全期間。受信機履歴ミラーが無い間は `coverage_all` は `null`）は、未ログインには公開版（中心を 0.05° グリッドに丸めたもの）を返し、受信機の実座標で計算したものはログイン時のみ
 - `/api/rare?day=YYYY-MM-DD`：指定した JST 日の珍客ランキング（上位 20 機、スコア・バッジ・各項目が過去に見られた日数つき）。`data/rare-ranking.json` を**読むだけ**。snapshot 未生成なら 503 `rare_ranking_unavailable`、最古の日より前または今日より後の日付は 404 `out_of_range`（`available_from` / `available_to` つき）、範囲内で未計算の日は `pending: true`。成功時は `X-Rare-Ranking-Generated-At` header を付ける
 - `/api/year/<年>`：その年の年間まとめ。`data/year-review/<年>.json` を**読むだけ**。未計算なら 404 `year_review_unavailable`、成功時は `X-Year-Review-Generated-At` header を付ける。`final: true` はその年が確定済みという意味
+- `/api/forecast`：forecast job の出力：`health`（受信ヘルス：状態、スコア、見えるはず／見えた常連便の数、通過数の比、しきい値、24 時間の推移）、`traffic`（今日と明日の時間帯別予測と範囲、今日の実績、直近 28 日の精度）、`winds`（高度別の風速・風向・気温、ジェット気流、直近 28 日の日別ジェット気流の強さ）、`passes`（通知ルールに合う便の通過予測：予測時刻と範囲、状況、前の便による補正、路線、直近 28 日の精度）、`dest`（路線の無い便の目的地推定の要約：直近 28 日に推定が必要だった便数、推定できた便数、地域別・情報源別の件数、各情報源の自己チェック、後からの答え合わせ）。`data/ml/` の JSON を**読むだけ**。job が未導入・停止中、またはファイルが古すぎる場合（`health` と `passes` は 20 分、`dest` は 26 時間、その他は 60 分）はその部分が `null` になり、`/stats` の対応するパネルは自動で隠れる。未観測の常連リスト（`missing`）と `passes` 全体（どの便に注目しているかが分かるため）はログイン時のみ。`dest` も `forecast.dest.publish` を有効にするまではログイン時のみ
 - `/api/live`：tar1090 リアルタイム機体（地図用、registry enrichment 含む、1 秒 TTL cache）
-- `/api/aircraft?icao=`：単機履歴（registry + passes 集計、per-pass FROM / TO 含む）
+- `/api/aircraft?icao=`：単機履歴（registry + passes 集計、per-pass FROM / TO 含む）。路線が無く目的地の地域を推定できた pass の行には `dest_est`（`{region, source}`）が付く（`/api/aircraft/passes` も同じ）。`to_airport` とは別の項目で、`forecast.dest.publish` を有効にするまではログイン時のみ
 - `/api/aircraft/track?icao=&from=&to=`：単一 pass の航跡（alt + gs profile chart、ルートマップ、再生用）。`{points, source, step}` を返す：`source` は `raw`（`sightings_raw`、1 分ごと、30 日保持）、`heatmap`（受信機履歴のミラー、15 秒ごと。位置の無い raw サンプルは残す）、または `none`。ミラーの航跡はログインが必要（`globe_history.public` を有効にすると未ログインにも公開）。`from` / `to` は必須で、タイムゾーン付き、最長 12 時間。未ログインは訪問者 IP ごとにレート制限（60 回／分、2000 回／日）
 - `/api/today?day=&sort=&country=&operator=&type=&cat=&from=&to=`：home + details ページ用、rows + filter dropdown options（`cat` = ADS-B emitter category グループ）
 - `/api/summary?day=`：home ページ operator breakdown + total aircraft count

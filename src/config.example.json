@@ -56,6 +56,13 @@
     "track_source": "auto",
     "public": false
   },
+  "forecast": {
+    "enabled": false,
+    "reception_alert": false,
+    "dest": {
+      "publish": false
+    }
+  },
   "backup": {
     "dir": "",
     "container": "plane-history-mysql-1",

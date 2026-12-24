@@ -64,11 +64,17 @@ def load_airports(root):
     return out
 
 
-def load_routes(root):
-    """正規化 callsign → 機場碼 list。同一個 callsign 出現多次就用第一個。"""
+def load_routes(root, only=None):
+    """正規化 callsign → 機場碼 list。同一個 callsign 出現多次就用第一個。
+
+    畀咗 `only`（正規化 callsign 嘅 set）就淨係留呢啲：成份資料有六十幾萬條，
+    淨係查幾百個嗰陣唔使全部擺入記憶體（forecast job 估目的地用）。
+    """
     out = {}
     for r in _csv_rows(root, 'routes'):
         cs = normalise_callsign(r.get('Callsign'))
+        if only is not None and cs not in only:
+            continue
         codes = [c for c in (r.get('AirportCodes') or '').strip().split('-') if c]
         if cs and len(codes) >= 2 and cs not in out:
             out[cs] = codes

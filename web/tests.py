@@ -595,6 +595,183 @@ class StatsCoverageToggleTests(SimpleTestCase):
             self.assertIn('{days}', STRINGS[lang]['stats_coverage_note_all'])
 
 
+class StatsForecastPanelTests(SimpleTestCase):
+    """統計頁嘅接收健康度面板：template、JS、CSS 同三語字串要夾得埋。"""
+
+    KEYS = ('hdr', 'line', 'outage', 'insufficient', 'gap', 'volume', 'since', 'updated', 'low24', 'missing', 'note')
+    STATES = ('ok', 'watch', 'degraded', 'outage', 'insufficient', 'unknown')
+
+    def test_template_JS_CSS_字串(self):
+        from forecast import health
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="panel-fc-health" hidden', source)             # 冇資料就唔出
+        self.assertIn("js/stats-forecast.js", source)
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats-forecast.js').read_text(encoding='utf-8')
+        for needle in ("fetch('/api/forecast')", "getElementById('panel-fc-health')", 'h.missing',
+                       "getElementById('fc-chart')"):
+            self.assertIn(needle, script)
+        self.assertNotIn('window.T', script)                             # 全域 T 要裸用
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        for needle in ('.fc-ok .g', '.fc-watch .g', '.fc-degraded .g', '.fc-chart', '#fc-health-svg .ref'):
+            self.assertIn(needle, css)
+        for lang in ('hk', 'jp', 'en'):
+            strings = STRINGS[lang]
+            for key in [f'stats_fc_health_{k}' for k in self.KEYS] + ['stats_fc_ref_watch', 'stats_fc_ref_alert']:
+                self.assertTrue(strings.get(key), (lang, key))
+            for state in self.STATES:
+                self.assertTrue(strings.get(f'stats_fc_state_{state}'), (lang, state))
+                self.assertIn(f'{state}:', script)                       # 每個狀態都有符號
+            for key, names in (('line', 'weo'), ('outage', 'wg'), ('insufficient', 'wem'), ('gap', 'g'),
+                               ('volume', 'v'), ('since', 't'), ('updated', 't'), ('low24', 'pt')):
+                for name in names:
+                    self.assertIn('{' + name + '}', strings[f'stats_fc_health_{key}'], (lang, key))
+            # 說明文字寫死咗規則嘅數字：規則改咗要跟住改
+            for number in (health.REGULAR_SHARE[0], health.REF_DAYS, round(health.ENTER_BELOW * 100),
+                           health.SUSTAIN // 60):
+                self.assertIn(str(number), strings['stats_fc_health_note'], (lang, number))
+
+    def test_飛過預告面板(self):
+        from forecast import passes
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="panel-fc-upcoming" hidden', source)           # 未登入 API 唔畀資料，一定係收埋
+        self.assertIn("setTxt('hdr-fc-upcoming', 'stats_fc_up_hdr')", source)
+        self.assertLess(source.index('id="panel-fc-health"'), source.index('id="panel-fc-upcoming"'))
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats-forecast.js').read_text(encoding='utf-8')
+        for needle in ("getElementById('panel-fc-upcoming')", 'data.passes', 'item.half_width_min', 'item.dark',
+                       'item.feeder.dev_min', 'item.cross_season', 'doc.regulars_next', 'acc.by_callsign',
+                       "item.status === 'overdue'", "item.status === 'seen'", 'aria-hidden="true"'):
+            self.assertIn(needle, script)
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        for needle in ('.fc-up .rtable td.s', '.fc-up > .rtable .t', '.fc-up .fc-ok .g', '.fc-up .fc-watch .g'):
+            self.assertIn(needle, css)
+        placeholders = {'next': 'hn', 'seen': 'td', 'late': 'n', 'early': 'n', 'p': 'p', 'adjusted': 'xd',
+                        'none': 'ab', 'note': 'rab', 'acc': 'nscm', 'min': 'n'}
+        plain = ('hdr', 'col_time', 'col_flight', 'col_status', 'upcoming', 'ontime', 'overdue', 'dark', 'cross',
+                 'norules', 'by', 'by_n', 'by_mae', 'by_in', 'by_noshow')
+        for lang in ('hk', 'jp', 'en'):
+            strings = STRINGS[lang]
+            self.assertEqual(len([key for key in strings if key.startswith('stats_fc_up_')]),
+                             len(plain) + len(placeholders), lang)
+            for key in (*plain, *placeholders):
+                self.assertTrue(strings.get(f'stats_fc_up_{key}'), (lang, key))
+                self.assertIn(f'stats_fc_up_{key}', script + source, key)
+            for key, names in placeholders.items():
+                for name in names:
+                    self.assertIn('{' + name + '}', strings[f'stats_fc_up_{key}'], (lang, key))
+            # 說明文字寫死咗規則嘅數字：規則改咗要跟住改
+            self.assertIn(str(passes.LOOKBACK_DAYS), strings['stats_fc_up_note'], lang)
+            self.assertIn(str(passes.ACCURACY_DAYS), strings['stats_fc_up_acc'], lang)
+            self.assertIn(str(passes.ACCURACY_DAYS), strings['stats_fc_up_by'], lang)
+            self.assertIn(str(passes.PRESENCE_DAYS), strings['stats_fc_up_p'], lang)
+
+    def test_估目的地面板(self):
+        from forecast import dest
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="panel-fc-dest" hidden', source)              # 未公開、未登入、冇資料：都係收埋
+        self.assertIn("setTxt('hdr-fc-dest', 'stats_fc_dest_hdr')", source)
+        self.assertLess(source.index('id="hdr-routes"'), source.index('id="panel-fc-dest"'))
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats-forecast.js').read_text(encoding='utf-8')
+        for needle in ("getElementById('panel-fc-dest')", 'data.dest', 'doc.by_region', 'doc.route_check',
+                       'doc.track_check.regions', 'doc.published', 'doc.window_days', 'T[`fc_region_${r.key}`]'):
+            self.assertIn(needle, script)
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        self.assertIn('.fc-dest > .rtable', css)
+        # 單機頁：估計用另一個欄位，「≈」標明，有估計先出註腳
+        page = (settings.BASE_DIR / 'static' / 'js' / 'aircraft.js').read_text(encoding='utf-8')
+        for needle in ('p.to_airport ? esc(p.to_airport) : (p.dest_est ? destEst(p.dest_est)', '≈ ${esc(',
+                       'T[`fc_region_${e.region}`]', 'id="pass-est-note" hidden', 'T.ac_dest_est_note',
+                       'T.ac_dest_est_route', 'T.ac_dest_est_track'):
+            self.assertIn(needle, page)
+        self.assertIn('.ptable .dest-est', (settings.BASE_DIR / 'static' / 'css' / 'aircraft.css').read_text())
+        placeholders = {'line': 'dnm', 'perday': 'n', 'none': 'd', 'note_route': 'nap', 'note_route_off': 'na',
+                        'note_track': 'nhp', 'note_late': 'nh'}
+        plain = ('hdr', 'share', 'col_region', 'col_total', 'col_route', 'col_track', 'note_est',
+                 'note_track_off', 'note_late_none', 'note_shadow')
+        for lang in ('hk', 'jp', 'en'):
+            strings = STRINGS[lang]
+            self.assertEqual(len([key for key in strings if key.startswith('stats_fc_dest_')]),
+                             len(plain) + len(placeholders), lang)
+            for key in (*plain, *placeholders):
+                self.assertTrue(strings.get(f'stats_fc_dest_{key}'), (lang, key))
+                self.assertIn(f'stats_fc_dest_{key}', script + source, key)
+            for key, names in placeholders.items():
+                for name in names:
+                    self.assertIn('{' + name + '}', strings[f'stats_fc_dest_{key}'], (lang, key))
+            # job 會出嘅每個區域 key 都要有顯示名
+            self.assertEqual({key[len('fc_region_'):] for key in strings if key.startswith('fc_region_')},
+                             set(dest.REGIONS), lang)
+            for key in ('ac_dest_est_route', 'ac_dest_est_track', 'ac_dest_est_note'):
+                self.assertTrue(strings.get(key), (lang, key))
+            self.assertIn('≈', strings['ac_dest_est_note'], lang)
+            self.assertIn('≈', strings['stats_fc_dest_note_est'], lang)
+            # 說明文字寫死咗規則嘅數字：規則改咗要跟住改
+            for number in (dest.MIN_CHECK_N, f'{dest.MIN_ROUTE_SHARE:.0%}'):
+                self.assertIn(str(number), strings['stats_fc_dest_note_route_off'], (lang, number))
+
+    def test_流量預測面板(self):
+        from forecast import traffic
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="panel-fc-traffic" hidden', source)
+        for needle in ('id="fc-traffic-today" data-day="today"', 'id="fc-traffic-tomorrow" data-day="tomorrow"',
+                       "setTxt('hdr-fc-traffic', 'stats_fc_traffic_hdr')"):
+            self.assertIn(needle, source)
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats-forecast.js').read_text(encoding='utf-8')
+        for needle in ("getElementById('panel-fc-traffic')", 'data.traffic', "'#fc-traffic-toggle .cov-btn'",
+                       'doc.now_hour', 'h.dark'):
+            self.assertIn(needle, script)
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        for needle in ('#fc-traffic-svg .bar', '#fc-traffic-svg .fline', '#fc-traffic-svg .band', '.fc-legend .sw.fline'):
+            self.assertIn(needle, css)
+        placeholders = {'sofar': 'hafd', 'total': 'n', 'peak': 'hn', 'refs': 'd', 'acc': 'nmwc'}
+        plain = ('hdr', 'today', 'tomorrow', 'actual', 'forecast', 'band', 'partial', 'dark', 'none', 'holiday', 'note')
+        for lang in ('hk', 'jp', 'en'):
+            strings = STRINGS[lang]
+            for key in (*plain, *placeholders):
+                self.assertTrue(strings.get(f'stats_fc_traffic_{key}'), (lang, key))
+                self.assertIn(f'stats_fc_traffic_{key}', script + source, key)
+            for key, names in placeholders.items():
+                for name in names:
+                    self.assertIn('{' + name + '}', strings[f'stats_fc_traffic_{key}'], (lang, key))
+            # 說明文字寫死咗規則嘅數字：規則改咗要跟住改
+            for number in (traffic.REFS, traffic.BAND_WIDEN_PCT):
+                self.assertIn(str(number), strings['stats_fc_traffic_note'], (lang, number))
+
+    def test_高空風面板(self):
+        from forecast import winds
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="panel-fc-winds" hidden', source)
+        self.assertIn("setTxt('hdr-fc-winds', 'stats_fc_winds_hdr')", source)
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats-forecast.js').read_text(encoding='utf-8')
+        for needle in ("getElementById('panel-fc-winds')", 'data.winds', 'doc.band_ft', 'doc.jet_floor_ft',
+                       'b.dir_deg + 180', 'T.stats_compass_dir', '{ ArrowDown: -1, ArrowUp: 1 }'):
+            self.assertIn(needle, script)
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        for needle in ('.fc-winds-cols', '#fc-winds-svg .bar.jet', '#fc-winds-svg .arrow', '.fc-svg .cross-dot'):
+            self.assertIn(needle, css)
+        placeholders = {'jet_line': ('lo', 'hi', 'd', 'deg'), 'jet_none': ('f',), 'window': ('h', 'n', 'a'),
+                        'stale': ('t',), 'summary': ('n', 'a', 'b'), 'band': ('lo', 'hi'), 'wind': ('s', 'd', 'deg'),
+                        'iqr': ('a', 'b'), 'temp': ('t',), 'n': ('n', 'a'), 'daily_hdr': ('n',),
+                        'daily_pt': ('d', 's', 'a'), 'daily_none': ('d',), 'daily_summary': ('n', 's', 'd')}
+        plain = ('hdr', 'jet', 'key', 'nodata', 'note')
+        for lang in ('hk', 'jp', 'en'):
+            strings = STRINGS[lang]
+            self.assertEqual(len(strings['stats_compass_dir']), 8, lang)     # 風向名用返羅盤嗰八個方位
+            for key in (*plain, *placeholders):
+                self.assertTrue(strings.get(f'stats_fc_winds_{key}'), (lang, key))
+                self.assertIn(f'stats_fc_winds_{key}', script + source, key)
+            for key, names in placeholders.items():
+                for name in names:
+                    self.assertIn('{' + name + '}', strings[f'stats_fc_winds_{key}'], (lang, key))
+            # 說明文字寫死咗規則嘅數字：規則改咗要跟住改
+            for number in (f'{winds.BAND_FT:,}', winds.MIN_OBS, winds.MIN_AIRCRAFT):
+                self.assertIn(str(number), strings['stats_fc_winds_note'], (lang, number))
+
+
 class YearReviewPageTests(SimpleTestCase):
     """年度回顧頁：URL、預設年份、template／JS／三語字串要夾得埋。"""
 

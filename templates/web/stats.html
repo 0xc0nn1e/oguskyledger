@@ -40,6 +40,25 @@
     </div>
   </section>
 
+  {% comment %}
+  接收健康度：forecast job（`python -m forecast tick`）每 5 分鐘計，/api/forecast 交出嚟。
+  冇資料（job 未裝、停咗、檔過期）就保持 hidden。JS 喺 stats-forecast.js，同 stats.js 分開：
+  呢邊壞咗唔會拖冧成頁統計。
+  {% endcomment %}
+  <section class="panel" id="panel-fc-health" hidden>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-fc-health"></span></div>
+    <div class="panel-body"><div class="fc-health" id="fc-health"></div></div>
+  </section>
+
+  {% comment %}
+  就嚟飛過預告：符合已啟用 callsign 類 push 規則嘅班次大約幾時飛過（同一個 job、同一個 API）。
+  登入咗 API 先有呢段，所以未登入一定係 hidden。
+  {% endcomment %}
+  <section class="panel" id="panel-fc-upcoming" hidden>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-fc-upcoming"></span></div>
+    <div class="panel-body"><div class="fc-up" id="fc-up"></div></div>
+  </section>
+
   <section class="panel">
     <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-records"></span></div>
     <div class="panel-body"><div class="records" id="records"><div class="loading"></div></div></div>
@@ -57,6 +76,15 @@
     <div class="panel-body">
       <div class="hist hist24" id="hist24"><div class="loading" id="loading-hist24"></div></div>
     </div>
+  </section>
+
+  {% comment %}
+  每小時流量預測（forecast job 嘅 traffic.json）：柱＝今日實際，階梯線＝預測，淺色帶＝範圍；
+  右邊個掣切換今日／聽日。冇資料就保持 hidden（stats-forecast.js）。
+  {% endcomment %}
+  <section class="panel" id="panel-fc-traffic" hidden>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-fc-traffic"></span><span class="cov-toggle" id="fc-traffic-toggle"><button type="button" class="cov-btn" id="fc-traffic-today" data-day="today"></button><button type="button" class="cov-btn" id="fc-traffic-tomorrow" data-day="tomorrow"></button></span></div>
+    <div class="panel-body"><div class="fc-traffic" id="fc-traffic"></div></div>
   </section>
 
   <section class="panel">
@@ -128,6 +156,15 @@
     <div class="panel-body"><div class="top10" id="top-routes"><div class="loading"></div></div></div>
   </section>
 
+  {% comment %}
+  冇航線班次嘅估計目的地區域（forecast job 嘅 dest.json）：近 28 日每個區域估咗幾多班，同兩個來源各自嘅自我檢查。
+  全部係估計；`forecast.dest.publish` 開之前（影子期）登入咗先有。冇資料就保持 hidden（stats-forecast.js）。
+  {% endcomment %}
+  <section class="panel" id="panel-fc-dest" hidden>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-fc-dest"></span></div>
+    <div class="panel-body"><div class="fc-dest" id="fc-dest"></div></div>
+  </section>
+
   <section class="panel">
     <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-7d-icao"></span></div>
     <div class="panel-body"><div class="top10 top10-icao" id="top-icao-7d"><div class="loading"></div></div></div>
@@ -164,6 +201,15 @@
   <section class="panel">
     <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-speed"></span></div>
     <div class="panel-body"><div class="alt-wrap" id="speed-wrap"><div class="loading"></div></div></div>
+  </section>
+
+  {% comment %}
+  高空風（forecast job 嘅 winds.json）：飛機回報嘅風按高度分層，橫條＝風速、箭嘴＝風吹去嘅方向；
+  隔籬係近 28 日每日急流強度。係觀測唔係預報。冇資料就保持 hidden（stats-forecast.js）。
+  {% endcomment %}
+  <section class="panel" id="panel-fc-winds" hidden>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-fc-winds"></span></div>
+    <div class="panel-body"><div class="fc-winds" id="fc-winds"></div></div>
   </section>
 
   <section class="panel">
@@ -208,8 +254,16 @@
   setTxt('cov-all', 'stats_coverage_all');
   setTxt('hdr-fastest', 'stats_hdr_fastest');
   setTxt('hdr-speed', 'stats_hdr_speed');
+  setTxt('hdr-fc-health', 'stats_fc_health_hdr');
+  setTxt('hdr-fc-upcoming', 'stats_fc_up_hdr');
+  setTxt('hdr-fc-traffic', 'stats_fc_traffic_hdr');
+  setTxt('fc-traffic-today', 'stats_fc_traffic_today');
+  setTxt('fc-traffic-tomorrow', 'stats_fc_traffic_tomorrow');
+  setTxt('hdr-fc-winds', 'stats_fc_winds_hdr');
+  setTxt('hdr-fc-dest', 'stats_fc_dest_hdr');
   // loading 字串
   document.querySelectorAll('.loading').forEach(el => { if (!el.textContent) el.textContent = T.loading || '読み込み中...'; });
 </script>
 <script type="module" src="{% static 'js/stats.js' %}"></script>
+<script type="module" src="{% static 'js/stats-forecast.js' %}"></script>
 {% endblock %}

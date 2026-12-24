@@ -106,6 +106,12 @@ function showTrackSource(src) {
   el.textContent = src === 'heatmap' ? (T.ac_track_src_heatmap || '') : (src === 'raw' ? (T.ac_track_src_raw || '') : '');
 }
 
+// 冇航線嘅班次：forecast job 估嘅目的地區域（`dest_est`，同 to_airport 分開）。「≈」同斜體標明係估計。
+function destEst(e) {
+  const why = e.source === 'route' ? T.ac_dest_est_route : T.ac_dest_est_track;
+  return `<span class="dest-est" title="${esc(why || '')}">≈ ${esc(T[`fc_region_${e.region}`] || e.region)}</span>`;
+}
+
 // 渲染當前一頁通過履歷（tbody + dropdown options + wire row click）。
 // _passes = 當前頁，data-idx 跟頁；loadProfile / 揀 pass 用呢個 index。
 function renderPassRows(rows) {
@@ -119,8 +125,12 @@ function renderPassRows(rows) {
       const sp = (p.min_gs != null || p.max_gs != null)
         ? `${p.min_gs != null ? Math.round(p.min_gs) : '—'}–${p.max_gs != null ? Math.round(p.max_gs) : '—'}`
         : '—';
-      return `<tr class="pickable" data-idx="${i}"><td>${esc(p.pass_date)}</td><td>${hm(p.first_seen)}–${hm(p.last_seen)}</td><td>${esc(p.flight || '—')}</td><td>${esc(p.from_airport || '—')}</td><td>${esc(p.to_airport || '—')}</td><td class="r">${al}</td><td class="r">${sp}</td><td class="r">${p.samples}</td></tr>`;
+      const to = p.to_airport ? esc(p.to_airport) : (p.dest_est ? destEst(p.dest_est) : '—');
+      return `<tr class="pickable" data-idx="${i}"><td>${esc(p.pass_date)}</td><td>${hm(p.first_seen)}–${hm(p.last_seen)}</td><td>${esc(p.flight || '—')}</td><td>${esc(p.from_airport || '—')}</td><td>${to}</td><td class="r">${al}</td><td class="r">${sp}</td><td class="r">${p.samples}</td></tr>`;
     }).join('');
+    // 呢頁有估計先出註腳：講明「≈」唔係真航線（tooltip 喺觸控裝置睇唔到）
+    const note = document.getElementById('pass-est-note');
+    if (note) note.hidden = !_passes.some(p => !p.to_airport && p.dest_est);
     tb.querySelectorAll('tr.pickable').forEach(tr =>
       tr.addEventListener('click', () => loadProfile(parseInt(tr.dataset.idx, 10))));
   }
@@ -511,6 +521,7 @@ async function load() {
           <th data-sort="from">${esc(T.ac_col_from)}</th><th data-sort="to">${esc(T.ac_col_to)}</th>
           <th class="r" data-sort="alt">${esc(T.ac_col_alt)}</th><th class="r" data-sort="spd">${esc(T.ac_col_spd)}</th><th class="r" data-sort="samples">${esc(T.ac_col_samples)}</th>
         </tr></thead><tbody id="pass-rows"></tbody></table>
+        <div class="est-note" id="pass-est-note" hidden>${esc(T.ac_dest_est_note || '')}</div>
         <div class="pager" id="pass-pager"></div>
       </div></section>`;
   _icao = a.icao;

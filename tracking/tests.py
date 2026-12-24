@@ -1691,6 +1691,10 @@ class VrsRoutesTests(SimpleTestCase):
                 'AAAA,Alpha Intl,AAAA,AAA,Alpha,XX,0.0,0.0,10\nBAD1,No Coords,BAD1,,,XX,,,0\n',
                 encoding='utf-8')
             self.assertEqual(self.vr.load_routes(d), {'JAL123': ['AAAA', 'BBBB']})   # 單一機場嗰條唔要
+            # only：淨係留指定嘅 callsign（用正規化咗嘅寫法對）
+            self.assertEqual(self.vr.load_routes(d, only={'JAL123', 'ANA1'}), {'JAL123': ['AAAA', 'BBBB']})
+            self.assertEqual(self.vr.load_routes(d, only={'JAL0123'}), {})
+            self.assertEqual(self.vr.load_routes(d, only=set()), {})
             self.assertEqual(set(self.vr.load_airports(d)), {'AAAA'})
 
 

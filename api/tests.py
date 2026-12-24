@@ -244,6 +244,146 @@ class StatsCoverageTests(SimpleTestCase):
         self.assertEqual(owner.data['coverage_all'], {'approx': True, 'max': 350.0, 'days': 200})
 
 
+class ForecastApiTests(SimpleTestCase):
+    """`/api/forecast`：只讀 forecast job 寫嘅 JSON；冇資料係 null，唔係錯誤。"""
+
+    HEALTH = {'schema': 1, 'state': 'ok', 'score': 0.97, 'missing': ['ANA1', 'JAL2'], 'missing_total': 2}
+
+    DEST = {'schema': 1, 'generated_at': '2026-12-24T03:00:00Z', 'targets': 35, 'estimated': 34,
+            'by_region': {'na': {'route': 33, 'track': 1}}, 'built_hour': 499467, 'day': '2026-12-24',
+            'logged_through': '2026-12-23',
+            'estimates': {'86ec12|2026-12-23T01:02:03.000004+00:00': ['na', 'route']}}
+
+    def _get(self, docs, user=None, config=None):
+        request = RequestFactory().get('/api/forecast')
+        if user is not None:
+            force_authenticate(request, user=user)
+        with mock.patch.object(views.forecast_cache, 'get', side_effect=docs.get) as get, \
+                override_settings(PLANE_HISTORY=config or {}):
+            response = views.forecast(request)
+        # 估目的地未公開：未登入連檔都唔讀
+        dest = ['dest'] if user is not None or config else []
+        self.assertEqual([call.args[0] for call in get.call_args_list],
+                         [*dest, 'health', 'traffic', 'winds', 'passes'])
+        self.assertEqual(response.status_code, 200)
+        return response
+
+    def test_冇資料回null(self):
+        empty = {'health': None, 'traffic': None, 'winds': None, 'passes': None, 'dest': None}
+        self.assertEqual(self._get({}).data, empty)
+        self.assertEqual(self._get({}, user=_OWNER).data, empty)
+
+    def test_流量預測同高空風原樣交出(self):
+        doc = {'schema': 1, 'now_hour': 3, 'today': {'hours': [{'h': 0, 'forecast': 21, 'actual': 19}]}}
+        self.assertEqual(self._get({'traffic': doc}).data,
+                         {'health': None, 'traffic': doc, 'winds': None, 'passes': None, 'dest': None})
+        winds = {'schema': 1, 'bands': [{'alt_ft': 34000, 'speed_kt': 120, 'dir_deg': 250}], 'jet': None}
+        public = self._get({'winds': winds})
+        self.assertEqual(public.data,
+                         {'health': None, 'traffic': None, 'winds': winds, 'passes': None, 'dest': None})
+        self.assertNotIn('Cache-Control', public)
+
+    def test_估目的地_未公開就登入先有_淨係摘要(self):
+        self.assertIsNone(self._get({'dest': self.DEST}).data['dest'])
+        owner = self._get({'dest': self.DEST}, user=_OWNER)
+        self.assertEqual(owner.data['dest'], {
+            'schema': 1, 'generated_at': '2026-12-24T03:00:00Z', 'targets': 35, 'estimated': 34,
+            'by_region': {'na': {'route': 33, 'track': 1}}, 'published': False})
+        self.assertEqual(owner['Cache-Control'], 'private, no-store')
+        # 公開咗：未登入都有，一樣冇逐個 pass 嘅估計
+        public = self._get({'dest': self.DEST}, config={'forecast': {'dest': {'publish': True}}})
+        self.assertEqual(public.data['dest'], {**owner.data['dest'], 'published': True})
+        self.assertNotIn('Cache-Control', public)
+        self.assertIn('estimates', self.DEST)       # cache 入面嗰份冇俾人改
+
+    def test_未見嘅常客登入先有(self):
+        public = self._get({'health': self.HEALTH})
+        self.assertEqual(public.data['health'], {'schema': 1, 'state': 'ok', 'score': 0.97, 'missing_total': 2})
+        self.assertNotIn('Cache-Control', public)
+        owner = self._get({'health': self.HEALTH}, user=_OWNER)
+        self.assertEqual(owner.data['health']['missing'], ['ANA1', 'JAL2'])
+        self.assertEqual(owner['Cache-Control'], 'private, no-store')
+        self.assertIn('missing', self.HEALTH)       # cache 入面嗰份冇俾人改
+
+    def test_飛過預告登入先有(self):
+        # 列嘅係符合 push 規則嘅班次（即係用戶留意緊邊啲機）：未登入成段唔畀
+        doc = {'schema': 1, 'rules': ['HK Express'], 'regulars_next': 310,
+               'items': [{'callsign': 'HKE890', 'eta': '2026-12-24T04:37:00Z', 'status': 'upcoming'}]}
+        self.assertIsNone(self._get({'passes': doc}).data['passes'])
+        owner = self._get({'passes': doc}, user=_OWNER)
+        self.assertEqual(owner.data['passes'], doc)
+        self.assertEqual(owner['Cache-Control'], 'private, no-store')
+
+
+class DestEstimateApiTests(SimpleTestCase):
+    """單機頁嘅 pass 行：冇航線先加 `dest_est`（估計目的地區域）；未公開（影子期）登入咗先有。"""
+
+    FIRST = '2026-12-23T01:02:03.000004+00:00'
+    DOC = {'schema': 1, 'estimates': {f'86ec12|{FIRST}': ['na', 'route'], '86ec12|routed': ['cn', 'track']}}
+    PUBLISHED = {'forecast': {'dest': {'publish': True}}}
+    EST = {'region': 'na', 'source': 'route'}
+
+    def _rows(self):
+        return [{'first_seen': self.FIRST, 'to_airport': None, 'flight': 'CPA450'},
+                {'first_seen': 'routed', 'to_airport': 'Seoul (ICN)', 'flight': 'KAL1'},
+                {'first_seen': '2026-12-22T00:00:00.000000+00:00', 'to_airport': None, 'flight': 'UNK1'}]
+
+    def _call(self, name, user=None, config=None, doc=DOC):
+        """`name` 係 'aircraft'（第一頁跟 /api/aircraft 返）或者 'aircraft_passes'。回 (response, 啲行, get)。"""
+        request = RequestFactory().get(f'/api/{name}', {'icao': '86EC12'})
+        if user is not None:
+            force_authenticate(request, user=user)
+        with mock.patch.object(queries, 'query_aircraft',
+                               side_effect=lambda *a, **k: {'icao': '86EC12', 'passes': self._rows()}), \
+                mock.patch.object(queries, 'query_aircraft_passes',
+                                  side_effect=lambda *a, **k: {'rows': self._rows(), 'total': 3}), \
+                mock.patch.object(views.forecast_cache, 'get', return_value=doc) as get, \
+                mock.patch.object(views, '_is_watched', return_value=False), \
+                mock.patch.object(views, '_page_size', return_value=50), \
+                mock.patch.object(views.tracks, 'track_since', return_value=None), \
+                override_settings(PLANE_HISTORY=config or {}):
+            response = getattr(views, name)(request)
+        self.assertEqual(response.status_code, 200)
+        return response, response.data['passes' if name == 'aircraft' else 'rows'], get
+
+    def test_未公開_未登入乜都冇_登入先有(self):
+        for name in ('aircraft', 'aircraft_passes'):
+            with self.subTest(view=name):
+                response, rows, get = self._call(name)
+                self.assertEqual(rows, self._rows())
+                get.assert_not_called()                     # 連檔都唔讀
+                self.assertNotIn('Cache-Control', response)
+                response, rows, get = self._call(name, user=_OWNER)
+                self.assertEqual(rows[0]['dest_est'], self.EST)
+                self.assertEqual(rows[0]['to_airport'], None)           # 估計係另一個欄位
+                self.assertEqual(rows[1:], self._rows()[1:])            # 有真航線嗰行、冇估計嗰行：照舊
+                # 同未登入嘅回應唔同：唔畀中途 cache 存低
+                self.assertEqual(response['Cache-Control'], 'private, no-store')
+
+    def test_公開咗_邊個都有_唔使特別標cache(self):
+        for name in ('aircraft', 'aircraft_passes'):
+            for user in (None, _OWNER):
+                with self.subTest(view=name, user=user):
+                    response, rows, _get = self._call(name, user=user, config=self.PUBLISHED)
+                    self.assertEqual(rows[0]['dest_est'], self.EST)
+                    self.assertNotIn('dest_est', rows[1])
+                    self.assertNotIn('Cache-Control', response)
+
+    def test_冇資料或者冇估到_回應同以前一樣(self):
+        for doc in (None, {'schema': 1, 'estimates': {}}):
+            response, rows, _get = self._call('aircraft_passes', user=_OWNER, doc=doc)
+            self.assertEqual(rows, self._rows())
+            self.assertNotIn('Cache-Control', response)
+
+    def test_冇呢架機照回404(self):
+        with mock.patch.object(queries, 'query_aircraft', return_value=None), \
+                mock.patch.object(views, '_page_size', return_value=50), \
+                mock.patch.object(views.forecast_cache, 'get') as get:
+            response = views.aircraft(RequestFactory().get('/api/aircraft', {'icao': 'zzzzzz'}))
+        self.assertEqual(response.status_code, 404)
+        get.assert_not_called()
+
+
 class RareApiTests(SimpleTestCase):
     """`/api/rare`：只讀預先計好嘅稀客排行快照。"""
 

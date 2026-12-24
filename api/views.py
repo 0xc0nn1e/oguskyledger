@@ -17,13 +17,14 @@ Stub 暫時回 200 + {todo: True}，畀 frontend 知道 endpoint 存在。下輪
 import re
 from datetime import date, datetime, timedelta, timezone
 
+from django.conf import settings
 from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
 from notifications.models import PushRule
 from src.jst_dates import jst_day_utc_bounds
-from tracking.services import queries, rare_ranking, tracks
+from tracking.services import forecast_cache, queries, rare_ranking, tracks
 from tracking.services import year_review as year_review_service
 from tracking.services.stats_cache import (
     StatsCacheUnavailable,
@@ -164,6 +165,29 @@ def year_review(request, year):
     return response
 
 
+@api_view(['GET'])
+def forecast(request):
+    """/api/forecast：forecast job（`python -m forecast tick`）嘅輸出，只讀 data/ml/ 嘅 JSON。
+
+    冇資料（job 未裝、停咗、檔過期）嗰段就係 null，一律回 200：前端見到 null 就收埋嗰個面板。
+    邊啲常客未見（`health.missing`）同飛過預告（`passes`，列嘅係符合 push 規則嘅班次）登入咗先有；
+    每小時流量（`traffic`）同高空風（`winds`）同 /api/stats 一樣公開（都係聚合數，冇位置）。
+    估目的地（`dest`，淨係摘要）喺 `forecast.dest.publish` 開之前（影子期）都係登入咗先有。
+    """
+    authenticated = request.user.is_authenticated
+    dest_doc, dest_published = forecast_cache.visible_dest(settings.PLANE_HISTORY, authenticated)
+    response = Response({
+        'health': forecast_cache.public_health(forecast_cache.get('health'), authenticated),
+        'traffic': forecast_cache.get('traffic'),
+        'winds': forecast_cache.get('winds'),
+        'passes': forecast_cache.public_passes(forecast_cache.get('passes'), authenticated),
+        'dest': forecast_cache.dest_summary(dest_doc, dest_published),
+    })
+    if authenticated:
+        response['Cache-Control'] = 'private, no-store'
+    return response
+
+
 def _stats_cache_response(section):
     """讀統計快照；cache 未準備好時明確失敗，避免 web request fallback 跑慢 SQL。"""
     try:
@@ -182,6 +206,20 @@ def live(request):
     return Response(queries.query_live())
 
 
+def _with_dest_estimates(request, payload, rows, icao):
+    """冇航線嘅班次加估計目的地區域（`dest_est`，forecast job 計）。回 Response。
+
+    `forecast.dest.publish` 開之前（影子期）登入咗先有；嗰陣個回應同未登入嘅唔同，講明唔畀中途 cache 存低。
+    """
+    authenticated = request.user.is_authenticated
+    doc, published = forecast_cache.visible_dest(settings.PLANE_HISTORY, authenticated)
+    added = forecast_cache.add_dest_estimates(rows, icao, doc)
+    response = Response(payload)
+    if added and not published:
+        response['Cache-Control'] = 'private, no-store'
+    return response
+
+
 @api_view(['GET'])
 def aircraft(request):
     """/api/aircraft?icao=<hex>：單機歷史（registry + 聚合 + daily + 第一頁通過履歷）。"""
@@ -194,18 +232,20 @@ def aircraft(request):
         payload['watched'] = _is_watched(payload.get('icao') or icao)
     # 接收機歷史鏡像由幾時開始有：老過 raw 保留期嘅 pass，前端靠呢個知道仲有冇航跡可以畫
     payload['track_since'] = tracks.track_since(request)
-    return Response(payload)
+    return _with_dest_estimates(request, payload, payload.get('passes') or [], icao)
 
 
 @api_view(['GET'])
 def aircraft_passes(request):
     """/api/aircraft/passes?icao=&page=&sort=：單機通過履歷 server 分頁（page_size 由 SiteConfig）。"""
-    return Response(queries.query_aircraft_passes(
-        request.GET.get('icao', ''),
+    icao = request.GET.get('icao', '')
+    payload = queries.query_aircraft_passes(
+        icao,
         request.GET.get('page', 1),
         _page_size(),
         request.GET.get('sort', ''),
-    ))
+    )
+    return _with_dest_estimates(request, payload, payload.get('rows') or [], icao)
 
 
 @api_view(['POST'])

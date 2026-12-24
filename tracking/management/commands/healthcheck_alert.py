@@ -17,6 +17,9 @@ Diagnose 兩條 path：
   - 網站 log（data/django-app.log）：新嘅 500、登入錯太多次俾鎖
   - 補缺口（src/gap_fill.py）：自我檢查連續失敗，即係 ingest 斷咗都補唔返
   - 接收機歷史鏡像（data/globe_history/；config `globe_history.alert` 開咗先查）：連續兩晚冇抄到新檔
+  - forecast job（config `forecast.enabled` 開咗先查）：health.json 超過一個鐘冇更新
+  - 接收健康度（config `forecast.reception_alert` 開咗先推）：row 照入但常客少咗好多，
+    即係「60 分鐘冇 row」睇唔到嗰種收訊差；回復會再推一次。規則喺 forecast/health.py
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
@@ -44,7 +47,7 @@ from django.db import DatabaseError, connection
 
 from src import gap_fill, raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
-from tracking.services import globe_history, globe_sync, maintenance, stats_cache
+from tracking.services import forecast_cache, globe_history, globe_sync, maintenance, stats_cache
 
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
 ERROR_LOG = Path(settings.BASE_DIR) / 'data' / 'django-error.log'
@@ -92,6 +95,10 @@ GAP_FILL_DEDUP_HOURS = 24
 # 接收機歷史鏡像（daily_maintenance 每晚抄一次）：正常最多落後約 24.5 小時，50 = 連續兩晚冇成功
 GLOBE_MAX_LAG_HOURS = 50
 GLOBE_DEDUP_HOURS = 24
+FORECAST_JOB_DEDUP_HOURS = 24
+RECEPTION_DEDUP_HOURS = 24
+# 接收健康度警報嘅靜音時段（JST 幾點至幾點）：唔係要即刻起身處理嘅事，朝早先講
+RECEPTION_QUIET_HOURS = (0, 7)
 LOGIN_LOCK_LOGGER = 'web.login_throttle'
 JST = timezone(timedelta(hours=9))
 
@@ -289,6 +296,12 @@ def _globe_problem(plane_history, now, root=None):
     return globe_history.mirror_problem(globe_history.load_state(root), now, GLOBE_MAX_LAG_HOURS)
 
 
+def _reception_check_due(now, feed_stale):
+    """而家處唔處理接收健康度警報：feed 警報響緊就唔疊加（同一件事），靜音時段留返朝早。"""
+    quiet_from, quiet_to = RECEPTION_QUIET_HOURS
+    return not feed_stale and not quiet_from <= now.astimezone(JST).hour < quiet_to
+
+
 def _just_resumed(state, now_t):
     """記低今次行嘅時間；回 True 即係啱啱由停頓返嚟（或者第一次行），仲喺寬限期入面。"""
     last = state.get('last_run_at')
@@ -484,18 +497,20 @@ def _login_lock_message(locks):
 class Command(BaseCommand):
     help = 'Push 通知如果 ingest feed 停咗超過 1 小時。'
 
-    def _flag_alert(self, state, key, problem, now_t, dedup_hours):
+    def _flag_alert(self, state, key, problem, now_t, dedup_hours, recovered=None):
         """獨立 alert 共用嘅 flag + dedup，做法同 chromium alert 一樣。
 
-        problem 係 None 即係正常，清走 flag。有問題嘅話，新事故即刻 push，持續有問題就
-        每 dedup_hours 先再 push 一次。送到（2xx）先記低，送唔到下個 cycle（15 分鐘後）重試。
-        state 由 caller 寫返落檔。
+        problem 係 None 即係正常，清走 flag（有畀 recovered 就推一次回復通知）。有問題嘅話，
+        新事故即刻 push，持續有問題就每 dedup_hours 先再 push 一次。送到（2xx）先記低，
+        送唔到下個 cycle（15 分鐘後）重試。state 由 caller 寫返落檔。
         """
         flag, last = f'{key}_alerted', f'{key}_last_alert_at'
         if problem is None:
             if state.pop(flag, None):
                 state.pop(last, None)
                 self.stdout.write(f'{key} 回復正常')
+                if recovered:
+                    _send(recovered)
             return
         self.stdout.write(self.style.WARNING(f'{key}: {problem}'))
         if state.get(flag) and (now_t - state.get(last, 0.0)) / 3600 < dedup_hours:
@@ -613,6 +628,13 @@ class Command(BaseCommand):
             self._flag_alert(state, 'backfill',
                              _backfill_problem(_tail_lines(BACKFILL_LOG, BACKFILL_TAIL_BYTES), now_utc),
                              now_t, BACKFILL_DEDUP_HOURS)
+            # forecast job 同接收健康度：config `forecast.enabled` 開咗先查，推送再要 `reception_alert`
+            reception, forecast_job = forecast_cache.reception_problem(settings.PLANE_HISTORY, now_utc)
+            self._flag_alert(state, 'forecast_job', forecast_job, now_t, FORECAST_JOB_DEDUP_HOURS)
+            feed_stale = db_err is not None or age_min is None or age_min >= THRESHOLD_MIN
+            if _reception_check_due(now_utc, feed_stale):
+                self._flag_alert(state, 'reception', reception, now_t, RECEPTION_DEDUP_HOURS,
+                                 recovered='✓ 接收健康度警報解除')
 
         # 網站 log：新嘅 500 同登入鎖定。送唔到就唔推進 offset，下一轉連呢批一齊再試。
         self._app_log_alerts(state, now_t)

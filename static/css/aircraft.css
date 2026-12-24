@@ -69,6 +69,8 @@
 }
 .ptable td { padding:6px 8px; border-bottom:var(--row-div); color:var(--mint-light); white-space:nowrap; }
 .ptable td.r, .ptable th.r { text-align:right; }
+.ptable .dest-est { color:var(--muted); font-style:italic; }      /* 估計嘅目的地區域：唔係真航線 */
+.est-note { margin-top:8px; padding:0 8px; font-size:10px; letter-spacing:0.5px; line-height:1.6; color:var(--x-muted); }   /* 左右同表格嘅格仔對齊 */
 .ptable tr.pickable { cursor:pointer; }
 .ptable tr.pickable:hover { background:rgba(127,255,212,0.05); }
 .ptable tr.pickable.on { background:rgba(245,217,111,0.08); }
