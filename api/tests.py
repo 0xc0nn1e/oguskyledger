@@ -10,7 +10,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from rest_framework.test import force_authenticate
 
 from api import views
-from tracking.services import queries
+from tracking.services import globe_history, queries, tracks
 
 
 class DayParamTests(SimpleTestCase):
@@ -62,6 +62,7 @@ class TodayQueryCountTests(SimpleTestCase):
 _OWNER = mock.Mock(is_authenticated=True)
 
 
+@override_settings(PLANE_HISTORY={})
 class TrackRangeTests(SimpleTestCase):
     """`/api/aircraft/track`：時間範圍要合理，唔可以一次過攞晒一架機嘅座標。"""
 
@@ -78,7 +79,7 @@ class TrackRangeTests(SimpleTestCase):
         response, query = self._get({'icao': '86ec12', 'from': '2026-12-24T03:58:05.106308+00:00',
                                      'to': '2026-12-24T04:10:00+00:00'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data, {'points': [{'ts': 'x'}]})
+        self.assertEqual(response.data, {'points': [{'ts': 'x'}], 'source': 'raw', 'step': 60})
         query.assert_called_once_with('86ec12', '2026-12-24T03:58:05.106308+00:00',
                                       '2026-12-24T04:10:00.000000+00:00')
         # 其他時區寫法都轉返做 UTC，同 seen_at 字串比較先啱
@@ -105,7 +106,65 @@ class TrackRangeTests(SimpleTestCase):
                 query.assert_not_called()
 
 
-@override_settings(TRUSTED_PROXIES=frozenset({'10.0.0.2'}), CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+@override_settings(PLANE_HISTORY={})
+class TrackSourceApiTests(SimpleTestCase):
+    """鏡像嘅舊航跡淨係登入咗先攞到（`globe_history.public` 冇開），未登入同以前一樣得 raw。"""
+
+    PARAMS = {'icao': '86ec12', 'from': '2026-06-01T03:00:00+00:00', 'to': '2026-06-01T03:20:00+00:00'}
+    HEATMAP = {'points': [{'ts': 'x'}], 'source': 'heatmap', 'step': 15}
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def _request(self, path, params, user=None):
+        request = RequestFactory().get(path, params)
+        if user is not None:
+            force_authenticate(request, user=user)
+        return request
+
+    def test_未登入_mode_係_off_登入咗跟_config_而且唔畀_cache(self):
+        with mock.patch.object(tracks, 'get_track', return_value=dict(self.HEATMAP)) as get_track:
+            anon = views.aircraft_track(self._request('/api/aircraft/track', self.PARAMS))
+            owner = views.aircraft_track(self._request('/api/aircraft/track', self.PARAMS, _OWNER))
+        self.assertEqual([call.kwargs for call in get_track.call_args_list], [{'mode': 'off'}, {'mode': 'auto'}])
+        icao, start, end = get_track.call_args.args
+        self.assertEqual((icao, start.isoformat(), end.isoformat()),
+                         ('86ec12', '2026-06-01T03:00:00+00:00', '2026-06-01T03:20:00+00:00'))
+        self.assertEqual(owner.data, self.HEATMAP)
+        self.assertEqual(owner['Cache-Control'], 'private, no-store')
+        self.assertNotIn('Cache-Control', anon)
+
+    def test_未登入真係唔會讀鏡像(self):
+        with mock.patch.object(queries, 'query_aircraft_track', return_value=[]), \
+                mock.patch.object(globe_history, 'track', side_effect=AssertionError('唔應該讀鏡像')):
+            response = views.aircraft_track(self._request('/api/aircraft/track', self.PARAMS))
+        self.assertEqual(response.data, {'points': [], 'source': 'none', 'step': None})
+
+    def test_aircraft_同_today_話畀前端知鏡像由幾時開始(self):
+        from datetime import date
+        payload = {'icao': '86ec12', 'raw_since': '2026-11-24T00:00:00.000000+00:00'}
+        row = {'country': '日本', 'operator': 'Peach', 'aircraft_type': 'A320', 'from_airport': '-',
+               'to_airport': '-', 'category': 'A3'}
+        with mock.patch.object(globe_history, 'first_day', return_value=date(2026, 4, 15)), \
+                mock.patch.object(queries, 'query_aircraft', side_effect=lambda *a, **k: dict(payload)), \
+                mock.patch.object(queries, 'query_rows', return_value=[row]), \
+                mock.patch.object(queries, 'raw_retention_floor_day', return_value='2026-11-24'), \
+                mock.patch.object(views, '_is_watched', return_value=False), \
+                mock.patch.object(views, '_page_size', return_value=50):
+            anon = views.aircraft(self._request('/api/aircraft', {'icao': '86ec12'}))
+            owner = views.aircraft(self._request('/api/aircraft', {'icao': '86ec12'}, _OWNER))
+            anon_day = views.today(self._request('/api/today', {'day': '2026-06-01'}))
+            owner_day = views.today(self._request('/api/today', {'day': '2026-06-01'}, _OWNER))
+        self.assertIsNone(anon.data['track_since'])
+        self.assertEqual(owner.data['track_since'], '2026-04-15T00:00:00.000000+00:00')
+        self.assertIsNone(anon_day.data['track_since_day'])
+        self.assertEqual(owner_day.data['track_since_day'], '2026-04-15')
+        self.assertEqual((owner_day.data['source'], owner_day.data['raw_since_day']), ('passes', '2026-11-24'))
+
+
+@override_settings(TRUSTED_PROXIES=frozenset({'10.0.0.2'}), CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP',
+                   PLANE_HISTORY={})
 class TrackThrottleTests(SimpleTestCase):
     """未登入嘅軌跡查詢按訪客 IP 限速；登入咗唔限。"""
 
@@ -152,27 +211,37 @@ class TrackThrottleTests(SimpleTestCase):
 class StatsCoverageTests(SimpleTestCase):
     """`/api/stats`：未登入只攞到公開版覆蓋圖（圓心化整），登入咗先係真座標版。"""
 
-    def _data(self, user=None):
-        payload = {'hourly': [1, 2], 'coverage': {'approx': True, 'max': 300.0}}
+    def _data(self, user=None, exact_all=None):
+        payload = {'hourly': [1, 2], 'coverage': {'approx': True, 'max': 300.0},
+                   'coverage_all': {'approx': True, 'max': 350.0, 'days': 200}}
         request = RequestFactory().get('/api/stats')
         if user is not None:
             force_authenticate(request, user=user)
         with mock.patch.object(views, 'get_stats_section', return_value=(payload, '2026-12-24T00:00:00+00:00')), \
-                mock.patch.object(views, 'get_exact_coverage', return_value={'approx': False, 'max': 301.4}):
+                mock.patch.object(views, 'get_exact_coverage', return_value={'approx': False, 'max': 301.4}), \
+                mock.patch.object(views, 'get_exact_coverage_all', return_value=exact_all):
             response = views.stats(request)
         self.assertEqual(response.status_code, 200)
         # cache 入面嗰份係幾個 request 共用嘅，唔可以俾登入版改咗
         self.assertEqual(payload['coverage'], {'approx': True, 'max': 300.0})
+        self.assertEqual(payload['coverage_all'], {'approx': True, 'max': 350.0, 'days': 200})
         return response
 
     def test_未登入係公開版_登入先係真座標版(self):
-        public = self._data()
+        exact_all = {'approx': False, 'max': 352.6, 'days': 200}
+        public = self._data(exact_all=exact_all)
         self.assertEqual(public.data['coverage'], {'approx': True, 'max': 300.0})
+        self.assertEqual(public.data['coverage_all'], {'approx': True, 'max': 350.0, 'days': 200})
         self.assertNotIn('Cache-Control', public)
-        owner = self._data(user=_OWNER)
+        owner = self._data(user=_OWNER, exact_all=exact_all)
         self.assertEqual(owner.data['coverage'], {'approx': False, 'max': 301.4})
+        self.assertEqual(owner.data['coverage_all'], exact_all)
         self.assertEqual(owner.data['hourly'], [1, 2])
         self.assertEqual(owner['Cache-Control'], 'private, no-store')
+        # 未有鏡像（或者舊 snapshot）：全歷史冇真座標版，公開版照留，30 日嗰個照換
+        owner = self._data(user=_OWNER)
+        self.assertEqual(owner.data['coverage'], {'approx': False, 'max': 301.4})
+        self.assertEqual(owner.data['coverage_all'], {'approx': True, 'max': 350.0, 'days': 200})
 
 
 class RareApiTests(SimpleTestCase):

@@ -388,20 +388,21 @@ function renderCompass(cm) {
 
 // 接收範圍覆蓋圖：同 renderCompass 共用一套極座標數學，但楔形長度 =
 // 該方位收得幾遠（km）而唔係 sample 數，而且 ring 要標實際距離。
-function renderCoverage(cv) {
+// scaleMax：最外圈代表幾多 km（兩個模式共用，唔傳就用 cv 自己嘅 max）；allTime：cv 係全歷史嗰個。
+function renderCoverage(cv, scaleMax, allTime) {
   const wrap = document.getElementById('coverage-wrap');
   if (!wrap) return;
   // cv 可以係 null（config 冇 receiver.lat/lon）→ 同冇資料一樣處理
   if (!cv || !cv.buckets || !cv.max) { wrap.innerHTML = '<div class="loading">— —</div>'; return; }
-  const buckets = cv.buckets, max = cv.max;
+  const buckets = cv.buckets, max = Math.max(scaleMax || 0, cv.max);
   const S = 260, cx = S / 2, cy = S / 2, R = S / 2 - 26;
   const px = (r, deg) => cx + r * Math.sin(deg * Math.PI / 180);
   const py = (r, deg) => cy - r * Math.cos(deg * Math.PI / 180);
   let rings = '', ringLbls = '';
   for (const f of [0.25, 0.5, 0.75, 1]) {
     rings += `<circle class="ring" cx="${cx}" cy="${cy}" r="${(R * f).toFixed(1)}"/>`;
-    // 沿 NE 標 km，避開正北個方位字
-    ringLbls += `<text class="tick" x="${px(R * f, 45).toFixed(1)}" y="${(py(R * f, 45) - 2).toFixed(1)}" text-anchor="middle">${Math.round(max * f)}</text>`;
+    // 沿 NNE（22.5°）標 km：喺「北」同「東北」兩個方位字中間，最外圈嗰個數先唔會疊住方位字
+    ringLbls += `<text class="tick" x="${px(R * f, 22.5).toFixed(1)}" y="${(py(R * f, 22.5) - 2).toFixed(1)}" text-anchor="middle">${Math.round(max * f)}</text>`;
   }
   let wedges = '';
   for (let i = 0; i < 16; i++) {
@@ -418,12 +419,45 @@ function renderCoverage(cv) {
     const deg = k * 45;
     labels += `<text class="dir" x="${px(R + 12, deg).toFixed(1)}" y="${(py(R + 12, deg) + 3).toFixed(1)}" text-anchor="middle">${esc(dirs[k])}</text>`;
   }
-  // 窗口由 sightings_raw 嘅 retention 決定（30 日），唔係歷來紀錄——一定要講明，
-  // 否則會被誤讀成「我部機史上最遠收過咁遠」。
+  // 30 日嗰個：窗口由 sightings_raw 嘅 retention 決定，唔係歷來紀錄——一定要講明，
+  // 否則會被誤讀成「我部機史上最遠收過咁遠」。全歷史嗰個就講明由邊日起、計咗幾多日。
   const d = toJSTDate(cv.since);
   const sinceStr = d ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` : '';
+  const note = allTime ? (T.stats_coverage_note_all || '').replace('{days}', cv.days) : (T.stats_coverage_note || '');
   wrap.innerHTML = `<svg viewBox="0 0 ${S} ${S}" id="coverage-svg" preserveAspectRatio="xMidYMid meet">${rings}${ringLbls}${wedges}${labels}</svg>`
-    + `<div style="font-size:10px;letter-spacing:0.5px;color:var(--x-muted);margin-top:6px">${esc(T.stats_coverage_note || '')}${sinceStr ? ' · ' + esc(sinceStr) + ' →' : ''}</div>`;
+    + `<div style="font-size:10px;letter-spacing:0.5px;color:var(--x-muted);margin-top:6px">${esc(note)}${sinceStr ? ' · ' + esc(sinceStr) + ' →' : ''}</div>`;
+}
+
+// 覆蓋圖兩個模式：30 日（MySQL 仲留住嘅 raw）同全歷史（接收機歷史鏡像逐日聚合，`coverage_all`）。
+// 兩個模式用同一個比例（大嗰個 max），撳嚟撳去先睇得出歷來比最近遠幾多。
+// 未有鏡像（coverage_all 係 null）就冇掣，同以前一樣淨係 30 日。
+const COV_STORE = 'covMode';
+let _cov = { recent: null, all: null };
+
+function showCoverage(mode) {
+  const allTime = mode === 'all' && !!_cov.all;
+  const scale = Math.max((_cov.recent && _cov.recent.max) || 0, (_cov.all && _cov.all.max) || 0);
+  renderCoverage(allTime ? _cov.all : _cov.recent, scale, allTime);
+  document.querySelectorAll('#cov-toggle .cov-btn').forEach(b => {
+    b.setAttribute('aria-pressed', String((b.dataset.mode === 'all') === allTime));
+  });
+}
+
+function initCoverage(r) {
+  _cov = { recent: r.coverage || null, all: (r.coverage_all && r.coverage_all.max) ? r.coverage_all : null };
+  const toggle = document.getElementById('cov-toggle');
+  if (toggle) {
+    toggle.hidden = !_cov.all;
+    toggle.querySelectorAll('.cov-btn').forEach(b => {
+      b.onclick = () => {
+        try { localStorage.setItem(COV_STORE, b.dataset.mode); } catch (e) { /* 私隱模式 */ }
+        showCoverage(b.dataset.mode);
+      };
+    });
+  }
+  let mode = '30d';
+  try { mode = localStorage.getItem(COV_STORE) || mode; } catch (e) { /* 私隱模式 */ }
+  showCoverage(mode);
 }
 
 // ===== main load =====
@@ -485,7 +519,7 @@ async function load() {
     }
     renderRecords(r);
     renderCompass(r.compass);
-    renderCoverage(r.coverage);
+    initCoverage(r);
   } catch (e) {
     document.getElementById('hist').innerHTML = '<div class="loading">error: ' + esc(String(e)) + '</div>';
   }

@@ -563,8 +563,8 @@ def query_coverage(public=False):
     登入咗（機主）先用真座標（public=False）。
 
     **窗口限制**：只計最近 `COVERAGE_DAYS` 日嘅 `sightings_raw`。`aircraft_passes`
-    冇 lat/lon，所以砌唔到更長窗口——呢個圖唔係歷來最遠紀錄。想要歷來紀錄要另開
-    一張持久 per-bucket max 表。
+    冇 lat/lon，所以砌唔到更長窗口——呢個圖唔係歷來最遠紀錄。歷來紀錄係另一份：
+    `coverage_history.all_time()`，由接收機歷史鏡像逐日聚合（同樣分公開版同真座標版）。
 
     冇設定 `receiver.lat` / `receiver.lon` 就回 None（前端唔畫個 panel）。
     """

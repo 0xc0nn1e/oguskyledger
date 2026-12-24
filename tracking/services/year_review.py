@@ -7,8 +7,9 @@
 - 機型、註冊號、註冊地用 registry（機身級，冇歷史版本）。航空公司逐個 pass 定：pass 自己嘅公司名 →
   registry 嘅公司名 → callsign 代號喺我哋歷史入面嘅固定寫法（callsign_operators 嘅 history）；
   都冇就唔入航空公司排行（頁底寫明對到幾多 %）。
-- 最遠距離：aircraft_passes 冇座標，所以由 raw 存檔（`data/raw-archive/`）逐日計。同公開版覆蓋圖
-  一樣，成個計算都唔掂接收機真座標，淨係用化整到 0.05° 格嘅圓心，出到去嘅 km 係整數；唔出方位、
+- 最遠距離：aircraft_passes 冇座標，所以由 raw 存檔（`data/raw-archive/`，2026-10 起）同接收機歷史
+  鏡像（`data/globe_history/`，2026-04 起，每 15 秒一點）逐日計，同一日兩邊都有就取遠嗰個。同公開版
+  覆蓋圖一樣，成個計算都唔掂接收機真座標，淨係用化整到 0.05° 格嘅圓心，出到去嘅 km 係整數；唔出方位、
   唔出座標、唔出時分。單獨一點唔計（要同一架機相鄰嗰點佐證），免得一粒爛座標變咗全年紀錄。
 """
 
@@ -25,6 +26,8 @@ from django.conf import settings
 from django.db import connection
 
 from src import feed_filters, raw_archive, vrs_lookup
+from tracking.services import globe_heatmap, globe_history
+from tracking.services.coverage_history import SLICE_SLACK_S
 from tracking.services.incidents import _haversine_km
 from tracking.services.json_snapshot import JsonFileCache, SnapshotUnavailable, write_json_atomic
 from tracking.services.military import is_military
@@ -294,7 +297,7 @@ def default_year(days_by_year, min_days=DEFAULT_MIN_DAYS):
     return years[0] if years else None
 
 
-# ---- 最遠距離（由 raw 存檔計）------------------------------------------------
+# ---- 最遠距離（由 raw 存檔同接收機歷史鏡像計）----------------------------------
 
 def public_centre():
     """公開計算用嘅圓心：接收機座標化整到 0.05° 格（同公開版覆蓋圖同一個做法）；冇設定回 None。"""
@@ -306,11 +309,12 @@ def public_centre():
     return round(lat / grid) * grid, round(lon / grid) * grid
 
 
-def summarise_positions(points, centre):
+def summarise_positions(points, centre, slack_s=0):
     """`(epoch 秒, icao, lat, lon, flight)` → `{JST 日: {'km', 'icao', 'flight'}}`（每日最遠嗰點）。
 
     超過 COVERAGE_MAX_KM 嘅唔計；一點要有同一架機時間上相鄰嘅點佐證先計：相隔唔過 CORROBORATE_GAP_S、
-    兩點之間推算速度唔過 CORROBORATE_MAX_KT、鄰點自己都喺上限之內。
+    兩點之間推算速度唔過 CORROBORATE_MAX_KT、鄰點自己都喺上限之內。slack_s：時間戳可以遲幾多秒
+    （鏡像嘅位置最多舊成一格，睇 coverage_history.SLICE_SLACK_S），推算速度嗰陣當多咗呢段時間。
     """
     tracks = defaultdict(list)
     for ts, icao, lat, lon, flight in points:
@@ -329,7 +333,7 @@ def summarise_positions(points, centre):
                 gap = abs(track[j][0] - ts)
                 if not 0 < gap <= CORROBORATE_GAP_S:
                     continue
-                knots = _haversine_km(lat, lon, track[j][1], track[j][2]) / (gap / 3600) / 1.852
+                knots = _haversine_km(lat, lon, track[j][1], track[j][2]) / ((gap + slack_s) / 3600) / 1.852
                 if knots <= CORROBORATE_MAX_KT:
                     break
             else:
@@ -352,10 +356,22 @@ def iter_archive_positions(path):
                 yield seen.timestamp(), row['icao'], float(row['lat']), float(row['lon']), row.get('flight')
 
 
-def range_days(centre, archive_dir=None):
-    """`{JST 日: {'km', 'icao', 'flight'}}`：每個 JST 日最遠嗰點。
+def iter_mirror_positions(day, root=None):
+    """接收機歷史鏡像一個 UTC 日 → `(epoch 秒, icao, lat, lon, flight)`。
 
-    逐個已存檔嘅 UTC 日計一次就 cache 低（RANGE_CACHE_PATH）；檔案大細或者 mtime 變咗、圓心改咗先重讀。
+    heatmap 嘅 callsign 係另外一筆（唔係每個位置都跟住）：用同一個半小時檔入面嗰架機最後報嗰個。
+    """
+    for raw in globe_history.day_raws(day, root):
+        flights = {key: text for _ts, key, text, _squawk in globe_heatmap.callsigns(raw) if text}
+        for ts, key, lat, lon, *_rest in globe_heatmap.positions(raw):
+            yield ts, globe_heatmap.icao_str(key), lat, lon, flights.get(key, '')
+
+
+def range_days(centre, archive_dir=None, mirror_root=None):
+    """`{JST 日: {'km', 'icao', 'flight'}}`：每個 JST 日最遠嗰點（raw 存檔同鏡像取遠嗰個）。
+
+    逐個 UTC 日計一次就 cache 低（RANGE_CACHE_PATH）：存檔睇檔案大細同 mtime，鏡像睇嗰日啲檔嘅指紋
+    （未齊嘅日子每晚多咗檔就重計）；圓心改咗全部重讀。
     """
     key = hashlib.sha256(
         f'{centre[0]:.4f},{centre[1]:.4f},{COVERAGE_MAX_KM},{CORROBORATE_GAP_S}'.encode()).hexdigest()[:16]
@@ -363,8 +379,10 @@ def range_days(centre, archive_dir=None):
         cache = json.loads(RANGE_CACHE_PATH.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         cache = {}
-    cached = (cache.get('days') or {}) if (cache.get('version'), cache.get('centre')) == (RANGE_CACHE_VERSION, key) else {}
-    days, changed = {}, False
+    usable = (cache.get('version'), cache.get('centre')) == (RANGE_CACHE_VERSION, key)
+    cached = (cache.get('days') or {}) if usable else {}
+    mirror_cached = (cache.get('mirror') or {}) if usable else {}
+    days, mirror, changed = {}, {}, False
     for day in sorted(raw_archive.archived_days(archive_dir)):
         path = raw_archive.archive_path(day, archive_dir)
         stat = path.stat()
@@ -374,10 +392,20 @@ def range_days(centre, archive_dir=None):
                      'by_jst': summarise_positions(iter_archive_positions(path), centre)}
             changed = True
         days[day.isoformat()] = entry
-    if changed or set(days) != set(cached):
-        write_json_atomic(RANGE_CACHE_PATH, {'version': RANGE_CACHE_VERSION, 'centre': key, 'days': days})
+    for day in globe_history.mirror_days(mirror_root):
+        signature = globe_history.day_signature(day, mirror_root)
+        entry = mirror_cached.get(day.isoformat())
+        if not entry or entry.get('sig') != signature:
+            entry = {'sig': signature,
+                     'by_jst': summarise_positions(iter_mirror_positions(day, mirror_root), centre,
+                                                   slack_s=SLICE_SLACK_S)}
+            changed = True
+        mirror[day.isoformat()] = entry
+    if changed or set(days) != set(cached) or set(mirror) != set(mirror_cached):
+        write_json_atomic(RANGE_CACHE_PATH, {'version': RANGE_CACHE_VERSION, 'centre': key, 'days': days,
+                                             'mirror': mirror})
     best = {}
-    for entry in days.values():     # 一個 JST 日跨兩個 UTC 日嘅檔
+    for entry in (*days.values(), *mirror.values()):     # 一個 JST 日跨兩個 UTC 日嘅檔，亦可以兩個來源都有
         for jst_day, item in entry['by_jst'].items():
             if jst_day not in best or item['km'] > best[jst_day]['km']:
                 best[jst_day] = item

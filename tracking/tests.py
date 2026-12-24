@@ -542,12 +542,24 @@ class CoveragePrivacyTests(SimpleTestCase):
                 mock.patch.object(queries, 'query_discover', return_value={}), \
                 mock.patch.object(queries, 'query_coverage',
                                   side_effect=lambda public=False: {'approx': public}) as coverage:
-            stats_cache.refresh_stats_cache()
+            from tracking.services import coverage_history
+            with mock.patch.object(coverage_history, 'all_time',
+                                   side_effect=lambda which, recent=None: {'which': which, 'recent': recent}):
+                stats_cache.refresh_stats_cache()
             stats, _ = stats_cache.get_stats_section('stats')
             self.assertEqual(stats['coverage'], {'approx': True})
             self.assertEqual(stats_cache.get_exact_coverage(), {'approx': False})
             self.assertNotIn('coverage_exact', stats)
             self.assertEqual(coverage.call_count, 2)
+            # 全歷史嗰個一樣分開：公開版喺 section 入面，真座標版喺外面；各自同返自己嗰個 30 日版取大
+            self.assertEqual(stats['coverage_all'], {'which': 'public', 'recent': {'approx': True}})
+            self.assertEqual(stats_cache.get_exact_coverage_all(), {'which': 'exact', 'recent': {'approx': False}})
+            self.assertNotIn('coverage_all_exact', stats)
+            # 未有鏡像：兩個都係 None，唔影響其餘統計
+            with mock.patch.object(coverage_history, 'all_time', return_value=None):
+                stats_cache.refresh_stats_cache()
+            self.assertIsNone(stats_cache.get_stats_section('stats')[0]['coverage_all'])
+            self.assertIsNone(stats_cache.get_exact_coverage_all())
 
     def test_live_出錯唔交出_exception_原文(self):
         with mock.patch.object(queries, '_SOURCE_URL', 'http://receiver.test/secret-path'), \
@@ -3079,7 +3091,9 @@ class YearRangeTests(SimpleTestCase):
         from tracking.services import year_review
         identity = lambda icao: {'icao': icao, 'registration': 'JA001A', 'type': 'B738', 'airline': '',   # noqa: E731
                                  'country': '日本'}
-        with mock.patch.object(year_review, 'RANGE_CACHE_PATH', Path(tmp) / 'out' / 'range-cache.json'):
+        # 鏡像指去一個唔存在嘅目錄：呢度淨係試存檔嗰邊，唔好讀到本機真嘅 data/globe_history/
+        with mock.patch.object(year_review, 'RANGE_CACHE_PATH', Path(tmp) / 'out' / 'range-cache.json'), \
+                mock.patch.object(year_review.globe_history, 'MIRROR_DIR', Path(tmp) / 'no-mirror'):
             return year_review.range_block(2026, kwargs.pop('through', '2026-12-31'), identity,
                                            archive_dir=Path(tmp), **kwargs)
 

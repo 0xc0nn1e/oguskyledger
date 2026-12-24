@@ -23,11 +23,12 @@ from rest_framework.throttling import AnonRateThrottle
 
 from notifications.models import PushRule
 from src.jst_dates import jst_day_utc_bounds
-from tracking.services import queries, rare_ranking
+from tracking.services import queries, rare_ranking, tracks
 from tracking.services import year_review as year_review_service
 from tracking.services.stats_cache import (
     StatsCacheUnavailable,
     get_exact_coverage,
+    get_exact_coverage_all,
     get_stats_section,
 )
 from web.clientip import client_net
@@ -113,14 +114,15 @@ def dashboard(request):
 def stats(request):
     """/api/stats：只讀每小時預先計算嘅持久 cache，唔喺 request 跑慢 SQL。
 
-    覆蓋圖有兩個版本：cache 入面 `stats.coverage` 係公開版（圓心化整）；登入咗（機主）
-    就換做以真座標計嗰個。原因睇 queries.query_coverage()。
+    覆蓋圖有兩個版本：cache 入面 `stats.coverage`（30 日）同 `stats.coverage_all`（全歷史）
+    係公開版（圓心化整）；登入咗（機主）就換做以真座標計嗰個。原因睇 queries.query_coverage()。
     """
     response = _stats_cache_response('stats')
     if response.status_code == 200 and request.user.is_authenticated:
-        exact = get_exact_coverage()
+        exact = {'coverage': get_exact_coverage(), 'coverage_all': get_exact_coverage_all()}
+        exact = {key: value for key, value in exact.items() if value}
         if exact:
-            response.data = {**response.data, 'coverage': exact}
+            response.data = {**response.data, **exact}
             # 呢份有真座標計出嚟嘅數：講明唔畀任何中途 cache（例如日後喺 Cloudflare 加 cache rule）存低
             response['Cache-Control'] = 'private, no-store'
     return response
@@ -190,6 +192,8 @@ def aircraft(request):
     # 登入先有 watched（畀 aircraft 頁顯示 ⭐ watch 掣態；未登入唔出呢個 field）
     if request.user.is_authenticated:
         payload['watched'] = _is_watched(payload.get('icao') or icao)
+    # 接收機歷史鏡像由幾時開始有：老過 raw 保留期嘅 pass，前端靠呢個知道仲有冇航跡可以畫
+    payload['track_since'] = tracks.track_since(request)
     return Response(payload)
 
 
@@ -250,7 +254,7 @@ class TrackDailyThrottle(_AnonTrackThrottle):
 
 
 def _track_range(request):
-    """`from` / `to` → UTC ISO 界線（6 位微秒，同 seen_at 一樣寫法）；唔合格回 None。
+    """`from` / `to` → UTC 時間界線（aware datetime）；唔合格回 None。
 
     要係帶時區嘅 ISO 時間、from 唔遲過 to、相差唔過 TRACK_MAX_SPAN。以前冇限，
     一個 request 可以攞晒一架機 30 日嘅座標。
@@ -262,7 +266,7 @@ def _track_range(request):
             return None
         if not timedelta(0) <= end - start <= TRACK_MAX_SPAN:
             return None
-        return tuple(t.astimezone(timezone.utc).isoformat(timespec='microseconds') for t in (start, end))
+        return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
     except (ValueError, OverflowError):
         return None
 
@@ -270,11 +274,20 @@ def _track_range(request):
 @api_view(['GET'])
 @throttle_classes([TrackBurstThrottle, TrackDailyThrottle])
 def aircraft_track(request):
-    """/api/aircraft/track?icao=&from=&to=：單一 pass 嘅 sightings_raw 軌跡。"""
+    """/api/aircraft/track?icao=&from=&to=：單一 pass 嘅航跡。
+
+    回 `{points, source, step}`：`source` 係 `raw`（sightings_raw，每分鐘一點）、`heatmap`
+    （接收機歷史鏡像，15 秒一點）或者 `none`；`step` 係大約幾多秒一點。邊個來源由
+    `tracks.get_track` 揀，未登入用唔用得鏡像睇 `globe_history.public`。
+    """
     bounds = _track_range(request)
     if bounds is None:
         return Response({'error': 'bad_range'}, status=400)
-    return Response({'points': queries.query_aircraft_track(request.GET.get('icao', ''), *bounds)})
+    response = Response(tracks.get_track(request.GET.get('icao', ''), *bounds, mode=tracks.track_mode(request)))
+    if request.user.is_authenticated:
+        # 登入先攞到嘅舊航跡：講明唔畀任何中途 cache 存低（同 /api/stats 嘅真座標版一樣）
+        response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @api_view(['GET'])
@@ -352,6 +365,7 @@ def today(request):
         'categories': categories,
         'source': source,
         'raw_since_day': raw_since_day,
+        'track_since_day': tracks.track_since_day(request),
         'filters': filters,
         'rows': rows,
     })

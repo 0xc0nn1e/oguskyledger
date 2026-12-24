@@ -165,11 +165,25 @@
 #compass-svg .dir, #coverage-svg .dir { fill:var(--x-muted); font-size:9px; letter-spacing:0.5px; font-family:inherit; }
 /* 覆蓋圖獨有：ring 上面標實際 km */
 #coverage-svg .tick { fill:var(--x-muted); font-size:8px; font-family:inherit; }
+/* 覆蓋圖嘅說明擺喺圖下面（唔係隔籬）：切換 30 日／全歷史嗰陣說明長短唔同，個圖唔會跟住左右郁 */
+#coverage-wrap { flex-direction:column; align-items:center; }
+#coverage-wrap > div { text-align:center; }
+/* 覆蓋圖：30 日／全歷史切換（panel-hdr 右邊；有接收機歷史先出） */
+.cov-toggle { float:right; display:inline-flex; gap:4px; margin:-4px 0; }
+.cov-toggle[hidden] { display:none; }
+.cov-btn {
+  background:transparent; color:var(--x-muted); border:var(--border); border-radius:3px;
+  font:inherit; font-size:9px; letter-spacing:1px; padding:3px 8px; cursor:pointer; text-transform:uppercase;
+}
+.cov-btn:hover { border-color:var(--mint); }
+.cov-btn[aria-pressed="true"] { color:var(--mint); border-color:var(--mint); }
 
 /* 新增 stats mobile */
 @media (max-width:700px) {
   .records { grid-template-columns:1fr 1fr; }
   .records .stat-big .val { font-size:18px; }
+  /* 標題喺手機會斷行：切換掣自己佔一行，唔好浮喺標題隔籬疊住啲字 */
+  .cov-toggle { float:none; display:flex; margin:8px 0 0; }
 }
 
 /* 軍機榜嘅摘要一行（架數 · 通過次數）。擺喺 TOP 10 上面，

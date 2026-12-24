@@ -554,6 +554,47 @@ class HomeRareRankingTests(SimpleTestCase):
                 self.assertTrue(STRINGS[lang].get(key), (lang, key))
 
 
+class AircraftTrackReplayTests(SimpleTestCase):
+    """單機頁嘅航跡來源標籤同重播：JS 用到嘅元素同三語字串要夾得埋。"""
+
+    def test_JS_自己砌嘅元素同用到嘅字串都喺度(self):
+        from web._legacy_strings import STRINGS
+        script = (settings.BASE_DIR / 'static' / 'js' / 'aircraft.js').read_text(encoding='utf-8')
+        for element_id in ('track-src', 'replay-bar', 'replay-btn', 'replay-pos', 'replay-info', 'profile-cursor'):
+            self.assertIn(f'id="{element_id}"', script)
+            self.assertIn(f"getElementById('{element_id}')", script)
+        details = (settings.BASE_DIR / 'static' / 'js' / 'details.js').read_text(encoding='utf-8')
+        self.assertIn('track_since_day', details)
+        keys = ('ac_track_src_raw', 'ac_track_src_heatmap', 'ac_replay', 'details_note_passes_rx')
+        for key in keys[:3]:
+            self.assertIn(f'T.{key}', script)
+        self.assertIn(f'T.{keys[3]}', details)
+        for lang in ('hk', 'jp', 'en'):
+            for key in keys:
+                self.assertTrue(STRINGS[lang].get(key), (lang, key))
+
+
+class StatsCoverageToggleTests(SimpleTestCase):
+    """統計頁覆蓋圖嘅 30 日／全歷史切換：template、JS、CSS 同三語字串要夾得埋。"""
+
+    def test_template_JS_CSS_字串(self):
+        from web._legacy_strings import STRINGS
+        source = get_template('web/stats.html').template.source
+        self.assertIn('id="cov-toggle" hidden', source)                  # 未有全歷史資料就唔出
+        for element_id, mode in (('cov-30d', '30d'), ('cov-all', 'all')):
+            self.assertIn(f'id="{element_id}" data-mode="{mode}"', source)
+        script = (settings.BASE_DIR / 'static' / 'js' / 'stats.js').read_text(encoding='utf-8')
+        for needle in ('initCoverage(r)', 'r.coverage_all', "getElementById('cov-toggle')", 'T.stats_coverage_note_all'):
+            self.assertIn(needle, script)
+        css = (settings.BASE_DIR / 'static' / 'css' / 'stats.css').read_text(encoding='utf-8')
+        for needle in ('.cov-toggle[hidden]', '.cov-btn[aria-pressed="true"]'):
+            self.assertIn(needle, css)
+        for lang in ('hk', 'jp', 'en'):
+            for key in ('stats_coverage_30d', 'stats_coverage_all', 'stats_coverage_note', 'stats_coverage_note_all'):
+                self.assertTrue(STRINGS[lang].get(key), (lang, key))
+            self.assertIn('{days}', STRINGS[lang]['stats_coverage_note_all'])
+
+
 class YearReviewPageTests(SimpleTestCase):
     """年度回顧頁：URL、預設年份、template／JS／三語字串要夾得埋。"""
 

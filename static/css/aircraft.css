@@ -94,6 +94,9 @@
 #profile-svg .tick { fill:var(--x-muted); font-size:8px; font-family:inherit; }
 #profile-svg .alt-line { fill:none; stroke:var(--mint); stroke-width:1.5; }
 #profile-svg .gs-line { fill:none; stroke:var(--amber); stroke-width:1.5; }
+#profile-svg .cursor { stroke:var(--mint-light); stroke-width:0.8; stroke-dasharray:3 3; opacity:0.75; pointer-events:none; }
+/* 航跡來源標籤（每分鐘紀錄／接收機 15 秒紀錄）*/
+.profile-bar .track-src { font-size:9px; letter-spacing:1px; color:var(--x-muted); text-transform:uppercase; }
 
 /* 路線地圖（Leaflet，揀 pass 更新）——dark override 照 map.css 風格 */
 #track-map { height:320px; border:var(--border); border-radius:6px; background:#050a0d; }
@@ -111,10 +114,27 @@
   font-family:inherit; font-size:10px;
 }
 .track-ac-icon { background:none; border:none; overflow:visible; }
+
+/* 重播控制（地圖下面）：▶ + slider + 當前點嘅時間／高度／速度 */
+.replay-bar { display:flex; align-items:center; gap:10px; margin-top:10px; }
+.replay-bar[hidden] { display:none; }
+.replay-btn {
+  flex:none; width:36px; height:26px; background:rgba(127,255,212,0.08); color:var(--mint);
+  border:var(--border); border-radius:4px; font:inherit; font-size:11px; line-height:1; cursor:pointer;
+}
+.replay-btn:hover { border-color:var(--mint); }
+.replay-bar input[type="range"] { flex:1; min-width:0; accent-color:var(--mint); }
+.replay-info {
+  flex:none; min-width:168px; text-align:right; white-space:nowrap;
+  font-size:10px; letter-spacing:0.5px; color:var(--mint-light);
+}
 .track-ac { width:26px; height:26px; filter:drop-shadow(0 0 3px rgba(0,0,0,0.7)); }
 
 @media (max-width:700px) {
   .ac-head { grid-template-columns:1fr; }
+  /* 手機：讀數跌落第二行，slider 先夠闊用手指拉 */
+  .replay-bar { flex-wrap:wrap; }
+  .replay-info { min-width:0; flex-basis:100%; text-align:left; font-size:9px; }
   .hist .day { display:none; }
   .hist .val { display:none; }
 }

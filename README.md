@@ -49,12 +49,13 @@ push.connie.hk (HMAC)
   - 先用 flight prefix 推斷（例如 `HKE`）
   - 再用 callsign 頭三個字母查 `callsign_operators`（由自己嘅歷史 + VRS standing-data 砌，每日更新）。FR24 由 2026-05 起查唔到，預設唔再查（`fr24.enabled`）
 - ingest 斷過（DB 連唔到、部機未登入…）會由接收機自己留住嘅約 8 小時快照補返嗰幾分鐘（`gap_fill.mode`，預設關）
+- 接收機自己嘅位置歷史（readsb `globe_history` 嘅 heatmap 檔，每 15 秒一次位置）每晚原封不動抄一份落 `data/globe_history/`（`globe_history.enabled`，預設關），唔使再靠接收機嗰部機留住唯一一份
 - Web dashboard（SKYLEDGER 雷達主題）多頁：
   - `/`：首頁，recent contacts + 今日 operator group + 4 個 stat tile（PEAK ALT 撳得入嗰架最高高度機）
   - `/details`：歷史飛機接觸搜尋 / filter（公司・機型・**類別 CAT**・航線・國家・高度）+ sort。CAT 係 ADS-B emitter category 分組（飛機 / 直升機 / 滑翔機 / 氣球 / 跳傘 / 超輕型 / 無人機 / 太空飛行器 / 地面車輛 / 障礙物 / 未分類）。舊過「仲留住嘅最舊 raw」嗰日（正常情況即係 30 日 retention 之外）會自動改由 `aircraft_passes` 砌 row，所以舊日子一樣查得返；但 `sightings_raw` 完全空嘅時候攞唔到 floor，就唔會 fallback
-  - `/stats`：7 日每日班次、近 24 小時逐鐘 histogram、**近 30 日 weekday × hour heatmap**、TOP 10（機型 / 公司 / 出發 / 目的地 / **ICAO** 7 日 + 全 DB）、peak altitude、busiest hour；**紀錄榜**（歷來最快 / 停留最耐嗰個 pass / 最繁忙一日）、**全年日曆 heatmap**（每日 pass 數，~53 週）、**航向羅盤**（近 7 日 track 16 方位分佈）、**最快 TOP 10**、**對地速度分佈 histogram**；**長窗口段**：累計 unique ICAO 發現曲線、最高高度分佈 histogram、罕見機 list（只見過 1–2 次嘅 ICAO）。頁頂顯示快照更新時間。每日 / 逐鐘圖只計**完整時段**（histogram 由尋日倒數 7 日、24h 只顯示 24 個完整鐘），避免半截時段睇落似跌到零。`/discover` 舊 URL 301 redirect 入嚟
+  - `/stats`：7 日每日班次、近 24 小時逐鐘 histogram、**近 30 日 weekday × hour heatmap**、TOP 10（機型 / 公司 / 出發 / 目的地 / **ICAO** 7 日 + 全 DB）、peak altitude、busiest hour；**紀錄榜**（歷來最快 / 停留最耐嗰個 pass / 最繁忙一日）、**全年日曆 heatmap**（每日 pass 數，~53 週）、**航向羅盤**（近 7 日 track 16 方位分佈）、**接收範圍覆蓋圖**（16 個方位各自最遠收到幾遠；可以揀近 30 日，或者由接收機歷史鏡像計嘅全歷史）、**最快 TOP 10**、**對地速度分佈 histogram**；**長窗口段**：累計 unique ICAO 發現曲線、最高高度分佈 histogram、罕見機 list（只見過 1–2 次嘅 ICAO）。頁頂顯示快照更新時間。每日 / 逐鐘圖只計**完整時段**（histogram 由尋日倒數 7 日、24h 只顯示 24 個完整鐘），避免半截時段睇落似跌到零。`/discover` 舊 URL 301 redirect 入嚟
   - `/map`：即時地圖，tar1090 live 位置，FR24 式平滑移動，click 出詳細 popup（`/api/live` 有 1 秒 TTL cache，N 個 client 共用同一 fetch）
-  - `/aircraft/<hex>/`：單機歷史（聚合統計、每日出現、**SVG 速度·高度 dual-axis profile chart**、經過記錄含 per-pass FROM / TO + **速度範圍**、planespotters 相片、enrichment 資料新鮮度 badge）—— 喺 `/`、`/details`、`/map` 撳機入。舊 `/aircraft?icao=` URL 自動 redirect
+  - `/aircraft/<hex>/`：單機歷史（聚合統計、每日出現、**SVG 速度·高度 dual-axis profile chart**、每個 pass 嘅路線地圖同 ▶ 重播、經過記錄含 per-pass FROM / TO + **速度範圍**、planespotters 相片、enrichment 資料新鮮度 badge）—— 喺 `/`、`/details`、`/map` 撳機入。舊 `/aircraft?icao=` URL 自動 redirect
   - `/about`：接收機狀態 + uptime + records today + feed health
   - `/api/health`：monitoring endpoint（DB ok 回 200、死回 503）
 - ICAO 前面 sprinkle category emoji：🚁 直升機（A7）、🪁 滑翔機（B1）、🎈 氣球 / UAV（B2/B6）、🚗 地面車（C\*）；客機留白避免 noise
@@ -68,7 +69,7 @@ push.connie.hk (HMAC)
 - **緊急 squawk push**：有機連續兩輪（約一分鐘）都係 7500 / 7600 / 7700 就 push，冇開住 map 都收到（地圖照舊有標記）。同一架機同一個 code 6 個鐘內只推一次；on/off 同樣喺 `/push-rules/` 「系統提示」
 - **「第一次見」push**：第一次收到某款機型、某個航空公司代號（callsign 頭三個字母）或者某架機就 push，一架機一個，例如「★ 第一次見（新航空公司、新註冊號）· PEX32G | VQ-BXG | FA8X | Pelican Express | 百慕達」。三樣各有開關（`/push-rules/` 「系統提示」）：新機型同新航空公司預設開，新註冊號每日有幾架所以預設關。記錄喺 `first_seen` 表（舊資料用 `manage.py seed_first_seen` 起好）；callsign 打錯（架機本身係第二間公司）唔當新航空公司
 - **每日稀客排行**：首頁有「今日稀客」榜（`/api/rare`，最近 14 日都揀得），按「架機、機型、航空公司、註冊地之前有幾多日見過」計稀有度，越少見分數越高；新機型、新航空公司一定排頭。每個鐘由 `refresh_stats_cache` 預先計好（`tracking/services/rare_ranking.py`），web 只讀 `data/rare-ranking.json`
-- **年度回顧**：`/year/<年>/`（`/year/` 會跳去最新一年）一頁睇晒全年：班次、唔同嘅機、機型、航空公司、註冊地嘅總數；最繁忙嗰日、最多唔同機嗰日、最高、最快、停留最耐、最遠距離；每月班次、全年日曆、最常見同最稀有嘅機／機型／航空公司、航線同註冊地 TOP 10、時段分佈、美軍機。每日由 `daily_maintenance` 預先計好（`tracking/services/year_review.py`），web 只讀 `data/year-review/<年>.json`。最遠距離由 `data/raw-archive/` 嘅位置計，同公開版覆蓋圖一樣只用化整到 0.05° 格嘅位置，出到去係整數 km，唔出方向同座標
+- **年度回顧**：`/year/<年>/`（`/year/` 會跳去最新一年）一頁睇晒全年：班次、唔同嘅機、機型、航空公司、註冊地嘅總數；最繁忙嗰日、最多唔同機嗰日、最高、最快、停留最耐、最遠距離；每月班次、全年日曆、最常見同最稀有嘅機／機型／航空公司、航線同註冊地 TOP 10、時段分佈、美軍機。每日由 `daily_maintenance` 預先計好（`tracking/services/year_review.py`），web 只讀 `data/year-review/<年>.json`。最遠距離由 `data/raw-archive/` 同接收機歷史鏡像（`data/globe_history/`，有嘅話）嘅位置計，同公開版覆蓋圖一樣只用化整到 0.05° 格嘅位置，出到去係整數 km，唔出方向同座標
 - **Feed watchdog**：每 15 分鐘 check 一次 `MAX(sightings_raw.seen_at)`，超過 1 小時冇 update 就 push alert message 講 DB / tar1090 邊個死咗；同一個 job 仲會睇 pass 落後、備份、raw 存檔、統計 cache、磁碟空間、backfill job、網站 500 / 登入俾鎖、補缺口自我檢查（睇下面 `healthcheck_alert`）
 - 寫入 MySQL
 - macOS launchd 自動執行
@@ -97,6 +98,7 @@ cp src/config.example.json src/config.json
 - `django.https_redirect` / `django.hsts_seconds`：經代理入嚟嘅 http 轉去 https、HSTS 秒數。預設關；header 設錯會令所有人不停 redirect，核對過 access log 先開
 - `fr24.enabled`：開返 FR24 查詢（預設關）
 - `gap_fill.mode`：`off`（預設）/ `dry-run`（淨係講會補乜，唔寫 DB）/ `fill`
+- `globe_history`：接收機 heatmap 歷史嘅本機鏡像。`enabled`（預設 `false`）開咗每晚先會抄；`base_url` 留空 = 由 `source.aircraft_json_url` 推（`…/globe_history/`）；`start_date` 係向後補到邊日為止；`rate_per_sec`（預設 3，硬上限 5）同 `max_requests`（預設一晚 3000 個，0 = 唔限）係對接收機嘅限速；`alert` 開咗之後連續兩晚冇抄到新檔會 push；`track_source` 係 `/aircraft/<icao>/` 畫航跡用邊個來源（`auto` 預設：鏡像齊就用鏡像嘅 15 秒位置；`fallback`：raw 清走咗先用；`off`：唔用）；`public`（預設 `false`）開咗之後未登入先睇到鏡像嘅航跡
 - `backup.external_marker` / `backup.external_max_age_hours`：部機以外嘅備份（睇下面「備份」）
 
 MySQL 用 repo 入面嘅 `compose.yaml`（MySQL 8.4，container `plane-history-mysql-1`，只聽 `127.0.0.1:3308`，重開機後自己起返）。密碼檔放喺唔入 git 嘅 `secrets/`：
@@ -145,7 +147,7 @@ done
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
 | `.stats-cache` | 預先計算 `/api/stats` + `/api/discover` 持久快照同每日稀客排行（`/api/rare`） | StartInterval=3600 |
-| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 + VRS 航線／航空公司名更新 + 年度回顧 | 每日 04:30 |
+| `.maintenance` | `manage.py daily_maintenance`：log rotation + MySQL 備份 + VRS 航線／航空公司名更新 + 接收機歷史鏡像 + 年度回顧 | 每日 04:30 |
 
 `ingest_pipeline` 入面 sequence：
 
@@ -180,9 +182,10 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill，掃缺 `registration / country / aircraft_type / operator` 嘅 ICAO，自動寫回 DB；補完後如果係 HKE / Hong Kong Express 同 callsign 廣播咗，會送 `HKE confirm` push（一日一次）。script 失敗會回非 0（launchd last exit code 睇得到）
 - `manage.py enrich_operator`：按 flight prefix 補 operator / operator_country，冇就查 `callsign_operators`；唔會覆蓋已有嘅 operator
 - `manage.py build_passes`：用 20 分鐘 gap 聚合 passes；同時用 `callsign_routes`（VRS）同 `aircraft_route_snapshots`（FR24）揾返 per-pass FROM / TO
-- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死。另外各自獨立監察（各有自己 dedup）：pass 落後 raw 超過一小時、chromium process 堆積、gunicorn worker timeout、備份過期（`backup.dir` / `backup.external_marker`，兩樣都冇設定就每星期提一次）、raw 存檔落後超過 1 日、統計 cache 超過 3 小時冇更新、磁碟空間（部機同 MySQL container）、backfill job 30 分鐘冇一轉行得完、`data/django-app.log` 有新嘅 500 或者登入俾鎖、補缺口自我檢查連續失敗
+- `manage.py healthcheck_alert`：feed watchdog，超過 1 小時冇 update 推 alert + 講 DB vs tar1090 邊度死。另外各自獨立監察（各有自己 dedup）：pass 落後 raw 超過一小時、chromium process 堆積、gunicorn worker timeout、備份過期（`backup.dir` / `backup.external_marker`，兩樣都冇設定就每星期提一次）、raw 存檔落後超過 1 日、統計 cache 超過 3 小時冇更新、磁碟空間（部機同 MySQL container）、backfill job 30 分鐘冇一轉行得完、`data/django-app.log` 有新嘅 500 或者登入俾鎖、補缺口自我檢查連續失敗、接收機歷史鏡像連續兩晚冇抄到新檔（`globe_history.alert`，預設關）
 - `manage.py refresh_stats_cache`：背景預先計算 `/api/stats` 同 `/api/discover` 嘅持久 JSON 快照，原子寫入 `data/stats-cache.json`（計唔到就保留舊檔）；跟住計最近 14 日嘅稀客排行，寫入 `data/rare-ranking.json`。兩樣各自獨立，一樣失敗唔阻另一樣；`--only stats` / `--only rare` 淨係做一樣
-- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」），跟住由 VRS 更新 `callsign_routes` 同 `callsign_operators`，最後重算年度回顧。`--only rotate` / `--only backup` / `--only vrs` / `--only year` 淨係做其中一樣
+- `manage.py daily_maintenance`：`data/` 入面超過 50 MB 嘅 `*.log` / `*.err` 改名做 `.1`，下一次先壓做 `.1.gz`（每個留 3 代；gunicorn 嘅 access / error log 改名後會叫佢重開），再做 MySQL 備份（見下面「備份」），跟住由 VRS 更新 `callsign_routes` 同 `callsign_operators`，再抄接收機嘅 heatmap 歷史（`sync_globe_history`），最後重算年度回顧。`--only rotate` / `--only backup` / `--only vrs` / `--only globe` / `--only year` 淨係做其中一樣
+- `manage.py sync_globe_history`：將接收機 `globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`（一個 UTC 半小時一個檔）抄落 `data/globe_history/`。由新到舊，逐個檔驗完（gzip、記錄長度、時間屬於嗰個半小時）先落地，落咗地嘅檔永遠唔覆寫；可以隨時中斷再續，接收機本身冇嘅 slot 記喺 `mirror-state.json`，唔會再問。`globe_history.enabled` 未開就只印 `globe_history_skipped`（`--force` 照做）。`--max-requests 0` 一次過補晒歷史（約 12,800 個請求、每秒 3 個約 70 分鐘；每次最多跑 30 分鐘，再跑會接住做）；`--probe` 唯讀檢查接收機嘅檔啱唔啱預期；`--verify-db` 將鏡像一個 slot 同 `sightings_raw` 對數；`--retry-bad` 再試之前唔合格嘅 slot。抄完會將新齊嘅日子（48 個 slot 都搞掂）計入全歷史覆蓋圖 `data/coverage-history.json`，`--no-sync` 淨係做呢步、唔掂網絡。格式睇 `tracking/services/globe_heatmap.py`
 - `manage.py refresh_year_review`：計年度回顧，寫入 `data/year-review/<年>.json`（由資料最早嗰年計到今年；今年計到尋日）。一年過咗之後，翌年 1 月 8 日起嗰年就定稿，唔再每日重算；補咗舊資料想重算就加 `--force`。`--year 2026` 淨係計一年
 - `manage.py import_vrs_routes`：sparse clone／更新 [VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）去 `data/vrs-standing-data/`，重建 `callsign_routes`：只留經過接收機 400 km 內嘅航線，多段航線揀最近接收機嗰段，名用「城市 (IATA)」（城市名跟 FR24 舊資料嘅寫法）。同一次會重建 `callsign_operators`（callsign 代號 → 航空公司名，揀名規則睇 `src/vrs_lookup.py`）。`--backfill-passes` 將 VRS 有航線嘅舊 pass 改用 VRS（改之前原值寫入 `data/route-backfill-*.jsonl.gz`），`--backfill-operators` 補冇航空公司名嘅舊 pass（原值寫入 `data/operator-backfill-*.jsonl.gz`），`--no-fetch` 唔上網，`--dry-run` 淨係數
 - `manage.py normalise_countries`：將 `aircraft_registry_cache` 同 `aircraft_passes` 嘅國家名統一做中文（對照表 `src/country_names.py`）。預設淨係預覽，`--apply` 先寫；改之前原值寫入 `data/country-fix-*.jsonl.gz`。冇登記嘅機唔會由 ICAO 區段估國家（多數係雜訊或者應答機設錯）
@@ -206,6 +209,8 @@ done
 - `data/year-review/<年>.json`：年度回顧（`daily_maintenance` 寫，`/api/year/<年>` 只讀）；同目錄嘅 `range-cache.json` 係逐日最遠距離嘅內部 cache，唔會 serve
 - `data/login-throttle/`：登入失敗計數（檔案 cache，gunicorn 幾個 worker 共用）
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：補缺口同接收機頁面查詢嘅狀態
+- `data/globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`：接收機 heatmap 歷史嘅鏡像（`sync_globe_history` 寫，內容同接收機嗰邊一樣；全年約 150 MB）；同目錄嘅 `mirror-state.json` 記低接收機本身冇嘅 slot 同上次抄嘅結果
+- `data/coverage-history.json`：全歷史覆蓋圖嘅逐日聚合（每日每個方位最遠幾遠；`sync_globe_history` 寫，`refresh_stats_cache` 讀，唔會 serve）。單獨一個跳點唔計，要同一架機前後兩點或者第二架機佐證。舊日子係用計嗰陣 `receiver.lat` / `lon` 計嘅：改咗座標想重計，將個檔改名再行 `manage.py sync_globe_history --no-sync`
 - MySQL：`127.0.0.1:3308`（`compose.yaml` 嘅 `plane-history-mysql-1`，資料喺 Docker volume `plane-history_mysql-data`），DB `plane_history`（connection info 喺 `src/config.json` 入面）
 
 ## 備份
@@ -237,12 +242,12 @@ JSON API：
 - `/api/stats`：每小時快照嘅統計數據（7 日 / 24h histogram、heatmap、top 10、紀錄榜、日曆、羅盤、速度分佈、peak alt、busiest hour）
 - `/api/discover`：同一份每小時快照嘅 discovery curve、rare finds、altitude 分佈、全 DB top 10 ICAO（`/stats` 頁同時 fetch 呢條同 `/api/stats`）
 - 兩條都**淨係讀** `data/stats-cache.json`，唔會喺 request 入面跑慢 SQL；快照未生成 / 版本唔啱就回 503 `stats_cache_unavailable`，成功會帶 `X-Stats-Cache-Generated-At` header（前端攞嚟顯示快照時間）
-- `/api/stats` 嘅覆蓋圖（`coverage`）未登入攞到公開版（圓心化整到 0.05° 格），登入咗先係用接收機真座標計嗰份
+- `/api/stats` 嘅覆蓋圖（`coverage` 係近 30 日，`coverage_all` 係全歷史；未有接收機歷史鏡像嗰陣 `coverage_all` 係 `null`）未登入攞到公開版（圓心化整到 0.05° 格），登入咗先係用接收機真座標計嗰份
 - `/api/rare?day=YYYY-MM-DD`：某個 JST 日嘅稀客排行（頭 20 架，連分數、badge、每樣之前見過幾多日），**淨係讀** `data/rare-ranking.json`。快照未生成回 503 `rare_ranking_unavailable`；日子早過最舊嗰日或者遲過今日回 404 `out_of_range`（連 `available_from` / `available_to`）；範圍內但未計好就 `pending: true`。成功會帶 `X-Rare-Ranking-Generated-At` header
 - `/api/year/<年>`：嗰年嘅年度回顧，**淨係讀** `data/year-review/<年>.json`。未計好回 404 `year_review_unavailable`；成功會帶 `X-Year-Review-Generated-At` header。`final: true` 即係嗰年已經定稿
 - `/api/live`：tar1090 即時飛機（地圖用，含 registry enrichment，1 秒 TTL cache）
 - `/api/aircraft?icao=`：單機歷史（registry + passes 聚合，含 per-pass FROM / TO）
-- `/api/aircraft/track?icao=&from=&to=`：單一 pass 嘅 sightings_raw 軌跡（畫 alt + gs profile chart 用）。`from` / `to` 必填、要帶時區、最長 12 個鐘；未登入按訪客 IP 限速（60 次／分鐘、2000 次／日）
+- `/api/aircraft/track?icao=&from=&to=`：單一 pass 嘅航跡（畫 alt + gs profile chart、路線地圖同重播用）。回 `{points, source, step}`：`source` 係 `raw`（`sightings_raw`，每分鐘一點，只留 30 日）、`heatmap`（接收機歷史鏡像，15 秒一點；raw 入面冇座標嘅樣本照留）或者 `none`。鏡像嘅航跡要登入先有（`globe_history.public` 開咗先對未登入開放）。`from` / `to` 必填、要帶時區、最長 12 個鐘；未登入按訪客 IP 限速（60 次／分鐘、2000 次／日）
 - `/api/today?day=&sort=&country=&operator=&type=&cat=&from=&to=`：home + details 頁用，rows + filter dropdown options（`cat` = ADS-B emitter category 分組）
 - `/api/summary?day=`：home 頁 operator breakdown + total aircraft count
 - `/api/about`：接收機 / feed 狀態
@@ -263,7 +268,7 @@ GitHub Actions（`.github/workflows/ci.yml`）每次 push / PR 都會跑呢兩�
 - `samples` = 今日同一 ICAO 在 `sightings_raw` 入面出現嘅 row 數
 - `passes` = 以 20 分鐘 gap 聚合後嘅經過次數
 - 航線：`aircraft_passes.from_airport / to_airport` 係每程航線。`build_passes` 先用 callsign 喺 `callsign_routes`（VRS standing-data，`daily_maintenance` 每日更新）揾，冇先用 `aircraft_route_snapshots`：每次 `browser_bulk_backfill` 由 FR24 攞到 from/to，而 10 分鐘內仲收到嗰架機嘅 callsign，先記低一條 `(icao, flight, from, to, observed_at)`（舊 snapshot 冇呢個限制，約四成配錯 callsign）。`build_passes` 只重算最近 3 日，所以 VRS 更新唔會改到舊 pass。`/details` 同 `/stats` 嘅出發地／目的地用每程航線（一日幾程就用最後一程），冇先用 registry（架機最後一次 FR24 查到嗰程）
-- Raw retention：`sightings_raw` 只留 30 日（`src/prune_raw.py`，pipeline 最後一步），`aircraft_passes` 永久留。所以 map track / profile chart 只回溯得 30 日，但 `/details` 同統計嘅舊日子照樣有（老過 retention floor 嘅日子由 passes 砌 row）。個 floor 係 `MIN(sightings_raw.seen_at)` 度出，所以 raw 表空嘅話（未 ingest 過 / 啱啱清空）就冇 floor、亦唔會 fallback
+- Raw retention：`sightings_raw` 只留 30 日（`src/prune_raw.py`，pipeline 最後一步），`aircraft_passes` 永久留。所以 map track / profile chart 只回溯得 30 日（登入後，再早嘅 pass 會改用接收機歷史鏡像嘅 15 秒位置畫，睇 `globe_history`），但 `/details` 同統計嘅舊日子照樣有（老過 retention floor 嘅日子由 passes 砌 row）。個 floor 係 `MIN(sightings_raw.seen_at)` 度出，所以 raw 表空嘅話（未 ingest 過 / 啱啱清空）就冇 floor、亦唔會 fallback
 - Raw 存檔：`src/archive_raw.py` 將每個已完結嘅 UTC 日 raw 寫成 `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz`（每行一條 row，`raw_json` 係 object，每日約 1 MB），永久留，俾離線分析用。`prune_raw.py` 唔會刪未存檔嘅日子，存檔壞咗 raw 只會喺 MySQL 積，`python3 src/healthcheck.py` 會顯示未存檔日數
 - `/api/live` 用 module-level dict cache（process-local，restart 即清，無需 Redis）
 - `/api/stats` + `/api/discover` 用 file-backed 快照（`data/stats-cache.json`），gunicorn 讀之前用 mtime 判斷要唔要 reload，寫入用 `os.replace()` 原子取代，唔會讀到寫一半嘅 JSON

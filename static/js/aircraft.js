@@ -84,12 +84,26 @@ function renderRouteHistory(items) {
 }
 
 let _passes = [], _icao = '', _loadSeq = 0, _rawSince = null, _curPass = null;
+let _trackSince = null, _trackSrc = 'none';
 
 // 揀緊嘅 pass 老過仲留住嘅 raw（_rawSince = retained raw 最舊一筆 seen_at）→ 係 retention
 // prune 咗 raw，唔係本身冇位置；俾更準嘅 no-data 訊息（唔好誤導話「冇位置數據」）。
+// 接收機歷史鏡像（_trackSince 起，用得先有值）蓋到嘅 pass 就唔同：冇點即係嗰架機本身冇定位。
 function noDataMsg(defKey) {
-  if (_curPass && _rawSince && _curPass.last_seen < _rawSince) return T.ac_pruned || '// raw pruned (retention)';
+  const mirrored = _curPass && _trackSince && _curPass.first_seen >= _trackSince;
+  if (_curPass && _rawSince && _curPass.last_seen < _rawSince && !mirrored) return T.ac_pruned || '// raw pruned (retention)';
   return T[defKey];
+}
+
+// 時:分:秒（JST）：15 秒一點嘅紀錄淨係睇到分鐘會成排一樣
+function hms(iso) { const j = toJST(iso); return j ? hm(iso) + ':' + pad(j.getUTCSeconds()) : '—'; }
+
+// 航跡來源標籤：每分鐘紀錄（sightings_raw）定接收機 15 秒紀錄（歷史鏡像）；冇點就留空
+function showTrackSource(src) {
+  _trackSrc = src;
+  const el = document.getElementById('track-src');
+  if (!el) return;
+  el.textContent = src === 'heatmap' ? (T.ac_track_src_heatmap || '') : (src === 'raw' ? (T.ac_track_src_raw || '') : '');
 }
 
 // 渲染當前一頁通過履歷（tbody + dropdown options + wire row click）。
@@ -118,6 +132,7 @@ async function loadProfile(idx) {
   const p = _passes[idx];
   if (!p) return;
   _curPass = p;   // 畀 noDataMsg 判斷係咪 retention prune 咗
+  stopReplay();   // 換 pass：播緊嘅停低
   // 快手連揀兩條 pass 時，遲返嚟嘅舊 response 唔可以覆寫新揀嗰條
   const seq = ++_loadSeq;
   const wrap = document.getElementById('profile-wrap');
@@ -128,19 +143,24 @@ async function loadProfile(idx) {
   });
   const sel = document.getElementById('pass-pick');
   if (sel) sel.value = String(idx);
-  let pts = [];
+  let pts = [], src = 'none';
   try {
     const r = await fetch(`/api/aircraft/track?icao=${encodeURIComponent(_icao)}&from=${encodeURIComponent(p.first_seen)}&to=${encodeURIComponent(p.last_seen)}`);
     const j = r.ok ? await r.json() : {};
     pts = j.points || [];
+    src = pts.length ? (j.source || 'raw') : 'none';
   } catch (e) { pts = []; }
   if (seq !== _loadSeq) return;   // 已經揀咗另一條 pass，呢個 response 過時
+  showTrackSource(src);
   drawProfile(pts);
   drawTrackMap(pts);
 }
 
+let _profileX = null;   // 最近畫嗰張 profile 嘅「時間 → x」；重播游標靠佢對位
+
 function drawProfile(pts) {
   const wrap = document.getElementById('profile-wrap');
+  _profileX = null;
   if (!pts || pts.length < 1) {
     wrap.innerHTML = `<div class="loading">${esc(noDataMsg('ac_profile_no_data'))}</div>`;
     return;
@@ -184,16 +204,25 @@ function drawProfile(pts) {
   };
   const altSegs = segs(toYAlt, 'alt').map(s => `<polyline class="alt-line" points="${s.join(' ')}"/>`).join('');
   const gsSegs = segs(toYGs, 'gs').map(s => `<polyline class="gs-line" points="${s.join(' ')}"/>`).join('');
-  // 每點透明 hover 圈 + <title>：hover 睇該點時間 / 高度 / 速度
+  // 每點透明 hover 圈 + <title>：hover 睇該點時間 / 高度 / 速度。
+  // 15 秒紀錄嘅長 pass 有過千點：同上一個圈 x 距離唔夠 2 就唔出，唔好疊埋幾千個圈
+  const stamp = _trackSrc === 'heatmap' ? hms : hm;
+  let lastX = -Infinity;
   const dots = pts.map(p => {
-    const t = hm(p.ts); let s = '';
-    if (p.alt != null) s += `<circle class="pt" cx="${toX(p.ts).toFixed(1)}" cy="${toYAlt(p.alt).toFixed(1)}" r="5" fill="transparent"><title>${esc(t)} · ${Math.round(p.alt).toLocaleString()} ft</title></circle>`;
-    if (p.gs != null) s += `<circle class="pt" cx="${toX(p.ts).toFixed(1)}" cy="${toYGs(p.gs).toFixed(1)}" r="5" fill="transparent"><title>${esc(t)} · ${Math.round(p.gs)} kt</title></circle>`;
+    const x = toX(p.ts);
+    if (x - lastX < 2) return '';
+    lastX = x;
+    const t = stamp(p.ts); let s = '';
+    if (p.alt != null) s += `<circle class="pt" cx="${x.toFixed(1)}" cy="${toYAlt(p.alt).toFixed(1)}" r="5" fill="transparent"><title>${esc(t)} · ${Math.round(p.alt).toLocaleString()} ft</title></circle>`;
+    if (p.gs != null) s += `<circle class="pt" cx="${x.toFixed(1)}" cy="${toYGs(p.gs).toFixed(1)}" r="5" fill="transparent"><title>${esc(t)} · ${Math.round(p.gs)} kt</title></circle>`;
     return s;
   }).join('');
+  // 重播游標：平時擺喺圖外面，setReplay() 先移入嚟
+  const cursor = `<line id="profile-cursor" class="cursor" x1="-10" x2="-10" y1="${padT}" y2="${H-padB}"/>`;
   wrap.innerHTML = `<svg id="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
-    ${yticks}${altSegs}${gsSegs}${xlabels}${dots}
+    ${yticks}${altSegs}${gsSegs}${xlabels}${cursor}${dots}
   </svg>`;
+  _profileX = toX;
 }
 
 // ===== 路線地圖（Leaflet，揀 pass 時同 profile 一齊更新）=====
@@ -219,13 +248,87 @@ function bearingDeg(a, b) {
 
 let _map = null, _trackLayer = null;
 
+// ===== 重播：飛機 icon 沿住畫好嗰條航跡逐點行（純前端，用同一批點）=====
+let _rp = { geo: [], i: 0, timer: null, marker: null };
+
+function stopReplay() {
+  if (_rp.timer) { clearInterval(_rp.timer); _rp.timer = null; }
+  const btn = document.getElementById('replay-btn');
+  if (btn) btn.textContent = '▶\uFE0E';
+}
+
+// 第 i 點嘅航向：向後搵最近一個唔同座標嘅點（連續重複座標會令 bearing 錯誤變 0 指北）；
+// 頭一點冇「之前」，就用之後嗰點嘅方向
+function headingAt(geo, i) {
+  const here = geo[i];
+  for (let k = i - 1; k >= 0; k--) {
+    if (geo[k].lat !== here.lat || geo[k].lon !== here.lon) return bearingDeg(geo[k], here);
+  }
+  for (let k = i + 1; k < geo.length; k++) {
+    if (geo[k].lat !== here.lat || geo[k].lon !== here.lon) return bearingDeg(here, geo[k]);
+  }
+  return 0;
+}
+
+function planeIconAt(geo, i) {
+  return L.divIcon({
+    className: 'track-ac-icon',
+    iconSize: [26, 26], iconAnchor: [13, 13],
+    html: `<div class="track-ac" style="color:${altColor(geo[i].alt)};transform:rotate(${headingAt(geo, i).toFixed(0)}deg)">${TRACK_PLANE_SVG}</div>`,
+  });
+}
+
+// 將飛機 icon、slider、讀數同 profile 游標一齊擺去第 i 點。
+// withCursor = false：啱啱畫好、未播過，profile 圖唔出游標（同以前一樣咁乾淨）
+function setReplay(i, withCursor = true) {
+  const geo = _rp.geo;
+  if (!geo.length || !_rp.marker) return;
+  i = Math.max(0, Math.min(geo.length - 1, i));
+  _rp.i = i;
+  const p = geo[i];
+  const stamp = _trackSrc === 'heatmap' ? hms(p.ts) : hm(p.ts);
+  _rp.marker.setLatLng([p.lat, p.lon]).setIcon(planeIconAt(geo, i));
+  _rp.marker.setTooltipContent(stamp);
+  const slider = document.getElementById('replay-pos');
+  if (slider) slider.value = String(i);
+  const info = document.getElementById('replay-info');
+  if (info) {
+    info.textContent = [stamp, p.alt != null ? Math.round(p.alt).toLocaleString() + ' ft' : '',
+      p.gs != null ? Math.round(p.gs) + ' kt' : ''].filter(Boolean).join(' · ');
+  }
+  const cursor = document.getElementById('profile-cursor');
+  if (cursor && _profileX && withCursor) {
+    const x = _profileX(p.ts).toFixed(1);
+    cursor.setAttribute('x1', x); cursor.setAttribute('x2', x);
+  }
+}
+
+function toggleReplay() {
+  if (_rp.timer) { stopReplay(); return; }
+  const n = _rp.geo.length;
+  if (n < 2) return;
+  if (_rp.i >= n - 1) setReplay(0);   // 喺尾撳 ▶ = 由頭播
+  const btn = document.getElementById('replay-btn');
+  if (btn) btn.textContent = '❚❚';
+  // 成條大約 15 秒播完：點少唔好快到睇唔切，點多（15 秒紀錄）唔好慢到要等
+  const ms = Math.max(30, Math.min(250, Math.round(15000 / n)));
+  _rp.timer = setInterval(() => {
+    if (_rp.i >= _rp.geo.length - 1) { stopReplay(); return; }
+    setReplay(_rp.i + 1);
+  }, ms);
+}
+
 function drawTrackMap(pts) {
   const wrap = document.getElementById('track-map-wrap');
   if (!wrap) return;
+  stopReplay();
+  const bar = document.getElementById('replay-bar');
   const geo = (pts || []).filter(p => p.lat != null && p.lon != null);
   if (!geo.length) {
     // 冇位置點：拆咗個 map（如有），顯示 no-data，唔留舊軌跡
     if (_map) { _map.remove(); _map = null; _trackLayer = null; }
+    _rp = { geo: [], i: 0, timer: null, marker: null };
+    if (bar) bar.hidden = true;
     wrap.innerHTML = `<div class="loading">${esc(noDataMsg('ac_map_no_data'))}</div>`;
     return;
   }
@@ -256,17 +359,14 @@ function drawTrackMap(pts) {
   // 起點 ▲ mint；終點（最後離開覆蓋嗰位）用飛機 icon，指向最後航向
   L.circleMarker([s.lat, s.lon], { radius: 5, color: '#7fffd4', fillColor: '#7fffd4', fillOpacity: 0.9, weight: 1 })
     .bindTooltip(`▲ ${hm(s.ts)}`).addTo(_trackLayer);
-  // 向後搵最後一個唔同座標嘅點計航向——連續重複座標會令 bearing 錯誤變 0（指北）
-  let brg = 0;
-  for (let i = geo.length - 2; i >= 0; i--) {
-    if (geo[i].lat !== e.lat || geo[i].lon !== e.lon) { brg = bearingDeg(geo[i], e); break; }
-  }
-  const planeIcon = L.divIcon({
-    className: 'track-ac-icon',
-    iconSize: [26, 26], iconAnchor: [13, 13],
-    html: `<div class="track-ac" style="color:${altColor(e.alt)};transform:rotate(${brg.toFixed(0)}deg)">${TRACK_PLANE_SVG}</div>`,
-  });
-  L.marker([e.lat, e.lon], { icon: planeIcon }).bindTooltip(hm(e.ts)).addTo(_trackLayer);
+  const marker = L.marker([e.lat, e.lon], { icon: planeIconAt(geo, geo.length - 1) })
+    .bindTooltip(hm(e.ts)).addTo(_trackLayer);
+  // 重播由呢個 icon 接手：slider 預設喺尾（= 以前嘅樣），得一點就冇嘢好播
+  _rp = { geo, i: geo.length - 1, timer: null, marker };
+  const slider = document.getElementById('replay-pos');
+  if (slider) slider.max = String(geo.length - 1);
+  if (bar) bar.hidden = geo.length < 2;
+  setReplay(geo.length - 1, false);
   _map.invalidateSize();
   // 以接收機做中心、對稱 cover 晒全程軌跡；最少範圍要望到成個東京灣
   let bounds = L.latLngBounds(geo.map(p => [p.lat, p.lon]));
@@ -387,6 +487,7 @@ async function load() {
         <div class="profile-bar">
           <label for="pass-pick">${esc(T.ac_profile_pick)}</label>
           <select id="pass-pick"></select>
+          <span class="track-src" id="track-src"></span>
           <span class="legend">
             <span><i style="background:var(--mint)"></i>${esc(T.ac_profile_alt_lbl)}</span>
             <span><i style="background:var(--amber)"></i>${esc(T.ac_profile_gs_lbl)}</span>
@@ -397,6 +498,11 @@ async function load() {
     <section class="panel"><div class="panel-hdr"><span class="diamond">◆</span>${esc(T.ac_map_hdr)}</div>
       <div class="panel-body">
         <div id="track-map-wrap"><div class="loading">${esc(T.loading)}</div></div>
+        <div class="replay-bar" id="replay-bar" hidden>
+          <button type="button" class="replay-btn" id="replay-btn" title="${esc(T.ac_replay || 'REPLAY')}" aria-label="${esc(T.ac_replay || 'REPLAY')}">▶\uFE0E</button>
+          <input type="range" id="replay-pos" min="0" max="0" step="1" value="0" aria-label="${esc(T.ac_replay || 'REPLAY')}">
+          <span class="replay-info" id="replay-info"></span>
+        </div>
       </div></section>
     <section class="panel"><div class="panel-hdr"><span class="diamond">◆</span>${esc(T.ac_passes_hdr)}</div>
       <div class="panel-body" style="overflow-x:auto">
@@ -409,6 +515,11 @@ async function load() {
       </div></section>`;
   _icao = a.icao;
   _rawSince = a.raw_since || null;   // retained raw 最舊一筆；老過呢個嘅 pass = raw 已 prune
+  _trackSince = a.track_since || null;   // 接收機歷史鏡像由幾時起有（用唔到鏡像就係 null）
+  const rb = document.getElementById('replay-btn');
+  if (rb) rb.addEventListener('click', toggleReplay);
+  const rs = document.getElementById('replay-pos');
+  if (rs) rs.addEventListener('input', () => { stopReplay(); setReplay(parseInt(rs.value, 10)); });
   loadPhoto(a.icao);                 // planespotters 相（client-side，冇相有 placeholder）
   const wb = document.getElementById('watch-btn');
   if (wb) wb.addEventListener('click', () => toggleWatch(a));

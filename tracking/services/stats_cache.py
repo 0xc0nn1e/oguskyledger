@@ -15,7 +15,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 
-from tracking.services import queries
+from tracking.services import coverage_history, queries
 
 # v4：`stats.coverage` 改做公開版（圓心化整），真座標版另外放喺頂層 `coverage_exact`，
 # 淨係登入咗先攞到（原因睇 queries.query_coverage）。
@@ -43,6 +43,10 @@ def refresh_stats_cache():
     # 真座標版擺喺 section 外面，冇人特登攞就唔會出街。
     stats['coverage'] = queries.query_coverage(public=True)
     coverage_exact = queries.query_coverage()
+    # 全歷史覆蓋圖：由接收機歷史鏡像逐日聚合好嘅檔砌（唔係 SQL）。未有鏡像就係 None，前端唔出個掣。
+    # 同上面一樣分兩份：公開版用化整咗嘅圓心，真座標版擺喺 section 外面。
+    stats['coverage_all'] = coverage_history.all_time('public', recent=stats['coverage'])
+    coverage_all_exact = coverage_history.all_time('exact', recent=coverage_exact)
     discover = queries.query_discover()
     snapshot = {
         'version': CACHE_VERSION,
@@ -51,6 +55,7 @@ def refresh_stats_cache():
         'stats': stats,
         'discover': discover,
         'coverage_exact': coverage_exact,
+        'coverage_all_exact': coverage_all_exact,
     }
 
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -118,6 +123,11 @@ def load_stats_cache():
 def get_exact_coverage():
     """以接收機真座標計嘅覆蓋圖（登入咗先用）；冇就回 None。"""
     return load_stats_cache().get('coverage_exact')
+
+
+def get_exact_coverage_all():
+    """同上，全歷史嗰個；未有鏡像（或者舊 snapshot）回 None。"""
+    return load_stats_cache().get('coverage_all_exact')
 
 
 def get_stats_section(section):

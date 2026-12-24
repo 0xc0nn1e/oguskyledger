@@ -181,6 +181,8 @@ if (T.cal_aria_prev) calendarPrev.setAttribute('aria-label', T.cal_aria_prev);
 if (T.cal_aria_next) calendarNext.setAttribute('aria-label', T.cal_aria_next);
 // raw retention floor（API 回）——老過呢日嘅資料由 aircraft_passes 砌，冇航跡
 let rawSinceDay = null;
+// 接收機歷史鏡像由邊日起有（API 回；用唔到鏡像就係 null）——嗰日之後嘅舊日子仲畫到航跡
+let trackSinceDay = null;
 const todayJST = new Date(Date.now() + 9*3600*1000);
 const todayStr = dateString(todayJST.getUTCFullYear(), todayJST.getUTCMonth()+1, todayJST.getUTCDate());
 let calendarView = { ...dateParts(todayStr) };
@@ -228,7 +230,7 @@ function renderCalendar() {
     if (value === todayStr) classes.push('today');
     if (value === day.value) classes.push('selected');
     // 老過 retention：仲揀得，但標色示意冇航跡
-    const noTrack = rawSinceDay && value <= rawSinceDay;
+    const noTrack = rawSinceDay && value <= rawSinceDay && !(trackSinceDay && value >= trackSinceDay);
     if (noTrack) classes.push('no-track');
     const tip = noTrack ? ` title="${esc(T.details_no_track_short || 'no track data')}"` : '';
     cells.push(`<button type="button" class="${classes.join(' ')}" data-date="${value}"${tip}${value > todayStr ? ' disabled' : ''}>${cellDate}</button>`);
@@ -298,8 +300,10 @@ function reload() {
         .replace('{day}', data.day).replace('{count}', data.count).replace('{sort}', data.sort);
       // retention fallback：row 齊但冇 raw，撳入去冇航跡 → 提示 + 日曆標記
       if (data.raw_since_day !== undefined) rawSinceDay = data.raw_since_day;
+      if (data.track_since_day !== undefined) trackSinceDay = data.track_since_day;
+      const mirrored = trackSinceDay && data.day >= trackSinceDay;
       noteEl.textContent = data.source === 'passes'
-        ? (T.details_note_passes || '// older than raw retention — aggregated from passes, no track available')
+        ? ((mirrored && T.details_note_passes_rx) || T.details_note_passes || '// older than raw retention — aggregated from passes, no track available')
         : (T.details_note || '');
       noteEl.classList.toggle('is-passes', data.source === 'passes');
       refillSelect(countryFilter, data.countries);

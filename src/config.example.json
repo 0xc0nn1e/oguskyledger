@@ -46,6 +46,16 @@
   "gap_fill": {
     "mode": "off"
   },
+  "globe_history": {
+    "enabled": false,
+    "base_url": "",
+    "start_date": "2026-04-01",
+    "rate_per_sec": 3,
+    "max_requests": 3000,
+    "alert": false,
+    "track_source": "auto",
+    "public": false
+  },
   "backup": {
     "dir": "",
     "container": "plane-history-mysql-1",

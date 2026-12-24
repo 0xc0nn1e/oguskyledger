@@ -81,9 +81,10 @@
   接收範圍覆蓋圖：擺喺航向羅盤隔籬——兩個都係 16 方位極座標圖，一齊睇先睇得出
   「飛機多數由邊個方向嚟」同「邊個方向收得遠」係兩件唔同嘅事。
   共用 .compass-wrap 個 CSS class，唔使加新 style。
+  30 日／全歷史個掣要有接收機歷史鏡像計出嚟嘅 coverage_all 先出（stats.js initCoverage）。
   {% endcomment %}
   <section class="panel">
-    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-coverage"></span></div>
+    <div class="panel-hdr"><span class="diamond">◆</span><span id="hdr-coverage"></span><span class="cov-toggle" id="cov-toggle" hidden><button type="button" class="cov-btn" id="cov-30d" data-mode="30d"></button><button type="button" class="cov-btn" id="cov-all" data-mode="all"></button></span></div>
     <div class="panel-body"><div class="compass-wrap" id="coverage-wrap"><div class="loading"></div></div></div>
   </section>
 
@@ -203,6 +204,8 @@
   setTxt('hdr-calendar', 'stats_hdr_calendar');
   setTxt('hdr-compass', 'stats_hdr_compass');
   setTxt('hdr-coverage', 'stats_hdr_coverage');
+  setTxt('cov-30d', 'stats_coverage_30d');
+  setTxt('cov-all', 'stats_coverage_all');
   setTxt('hdr-fastest', 'stats_hdr_fastest');
   setTxt('hdr-speed', 'stats_hdr_speed');
   // loading 字串

@@ -16,6 +16,7 @@ Diagnose 兩條 path：
   - backfill job：30 分鐘冇一轉行得完，或者連續幾轉全部查詢失敗
   - 網站 log（data/django-app.log）：新嘅 500、登入錯太多次俾鎖
   - 補缺口（src/gap_fill.py）：自我檢查連續失敗，即係 ingest 斷咗都補唔返
+  - 接收機歷史鏡像（data/globe_history/；config `globe_history.alert` 開咗先查）：連續兩晚冇抄到新檔
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
@@ -43,7 +44,7 @@ from django.db import DatabaseError, connection
 
 from src import gap_fill, raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
-from tracking.services import maintenance, stats_cache
+from tracking.services import globe_history, globe_sync, maintenance, stats_cache
 
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
 ERROR_LOG = Path(settings.BASE_DIR) / 'data' / 'django-error.log'
@@ -88,6 +89,9 @@ APP_LOG = Path(settings.BASE_DIR) / 'data' / 'django-app.log'
 APP_ERROR_DEDUP_HOURS = 1
 LOGIN_LOCK_DEDUP_HOURS = 24
 GAP_FILL_DEDUP_HOURS = 24
+# 接收機歷史鏡像（daily_maintenance 每晚抄一次）：正常最多落後約 24.5 小時，50 = 連續兩晚冇成功
+GLOBE_MAX_LAG_HOURS = 50
+GLOBE_DEDUP_HOURS = 24
 LOGIN_LOCK_LOGGER = 'web.login_throttle'
 JST = timezone(timedelta(hours=9))
 
@@ -275,6 +279,14 @@ def _archive_check(now):
     except OSError as e:
         return f'讀唔到 raw 存檔目錄：{e}'
     return _archive_problem(oldest, archived, now)
+
+
+def _globe_problem(plane_history, now, root=None):
+    """接收機歷史鏡像落後太多就回問題描述；`globe_history.enabled` 同 `alert` 都開咗先查。"""
+    cfg = globe_sync.mirror_settings(plane_history)
+    if not (cfg['enabled'] and cfg['alert']):
+        return None
+    return globe_history.mirror_problem(globe_history.load_state(root), now, GLOBE_MAX_LAG_HOURS)
 
 
 def _just_resumed(state, now_t):
@@ -610,6 +622,9 @@ class Command(BaseCommand):
         # raw 存檔 check：落後超過 1 日，獨立 dedup 24 小時
         self._flag_alert(state, 'archive', _archive_check(datetime.now(timezone.utc)), now_t,
                          ARCHIVE_DEDUP_HOURS)
+        # 接收機歷史鏡像 check：預設關（globe_history.alert），開咗先查
+        self._flag_alert(state, 'globe', _globe_problem(settings.PLANE_HISTORY, datetime.now(timezone.utc)),
+                         now_t, GLOBE_DEDUP_HOURS)
 
         if db_err is None and age_min < THRESHOLD_MIN:
             if pass_lag is not None and pass_lag < THRESHOLD_MIN:
