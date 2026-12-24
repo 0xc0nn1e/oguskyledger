@@ -23,3 +23,4 @@ ignore = [
 "src/*.py" = ["I001", "UP012", "UP015"]
 "analysis/*.py" = ["I001"]
 "scripts/*.py" = ["I001"]
+"scripts/external_watchdog.py" = ["UP032"]  # 抄去另一部機（NAS）行，嗰邊嘅 Python 可能好舊：唔用 f-string

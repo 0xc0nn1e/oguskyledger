@@ -10,6 +10,7 @@ Diagnose 兩條 path：
   - gunicorn WORKER TIMEOUT（有 request hang 爆 --timeout）
   - 備份（config 有 backup.dir 先查）：目錄唔見、未有備份、最新一份超過 36 小時
   - 部機以外嘅備份（config 有 backup.external_marker 先查）：太耐冇成功；兩樣都冇設定就每星期提一次
+  - 還原演習（有備份先查）：未做過、上次失敗、或者超過 backup.drill_max_age_days 日冇做，每星期提一次
   - raw 存檔（src/raw_archive.py）：未存檔超過 1 日（prune 會停咗刪，raw 喺 MySQL 積）
   - 統計 cache（data/stats-cache.json）：唔見咗、版本唔啱、超過 3 小時冇更新
   - 磁碟空間：部機，同 MySQL container 入面
@@ -47,7 +48,14 @@ from django.db import DatabaseError, connection
 
 from src import gap_fill, raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
-from tracking.services import forecast_cache, globe_history, globe_sync, maintenance, stats_cache
+from tracking.services import (
+    forecast_cache,
+    globe_history,
+    globe_sync,
+    maintenance,
+    restore_drill,
+    stats_cache,
+)
 
 STATE_FILE = Path(settings.BASE_DIR) / 'data' / '.healthcheck_state.json'
 ERROR_LOG = Path(settings.BASE_DIR) / 'data' / 'django-error.log'
@@ -87,6 +95,9 @@ BACKFILL_DEDUP_HOURS = 6
 # 部機以外嘅備份：成個都冇設定就每星期提一次（唔係故障，係提醒）
 EXTERNAL_BACKUP_DEDUP_HOURS = 24
 NO_BACKUP_DEDUP_HOURS = 24 * 7
+# 還原演習（manage.py restore_drill 寫嘅結果）：係提醒，唔係故障，一星期提一次
+DRILL_RECORD = Path(settings.BASE_DIR) / 'data' / restore_drill.RECORD_NAME
+DRILL_DEDUP_HOURS = 24 * 7
 # 網站 log（planehistory/jsonlog.py 寫嘅 JSON lines）：500 係事件，短 dedup；撞密碼一日提一次
 APP_LOG = Path(settings.BASE_DIR) / 'data' / 'django-app.log'
 APP_ERROR_DEDUP_HOURS = 1
@@ -440,6 +451,22 @@ def _no_backup_problem(cfg):
     return '未設定任何備份（backup.dir 同 backup.external_marker 都係空），資料得呢部機一份'
 
 
+def _restore_drill_problem(cfg, now_t, record_path=None):
+    """有備份但未驗過還原得返就回提醒。冇設定備份（嗰樣另外提）或者 drill_max_age_days 係 0 回 None。"""
+    if not (cfg['dir'] or cfg['external_marker']) or not cfg['drill_max_age_days']:
+        return None
+    record = restore_drill.read_record(record_path or DRILL_RECORD)
+    try:
+        age_days = (now_t - datetime.fromisoformat(record['at']).timestamp()) / 86400
+    except (TypeError, KeyError, ValueError):
+        return '有備份但未做過還原演習，唔知還原唔還原得返 · 行 manage.py restore_drill'
+    if not record.get('ok'):
+        return '上次還原演習失敗 · 睇 data/restore-drill.json，修好再行 manage.py restore_drill'
+    if age_days > cfg['drill_max_age_days']:
+        return f'還原演習已經 {age_days:.0f} 日冇做 · 行 manage.py restore_drill'
+    return None
+
+
 def _read_new(path, offset):
     """由 offset 讀到檔尾，回 (新增嘅行, 新 offset)。同 _scan_worker_timeouts 一樣用 byte offset。
 
@@ -602,6 +629,8 @@ class Command(BaseCommand):
         self._flag_alert(state, 'external_backup', _external_backup_problem(backup_cfg, now_t), now_t,
                          EXTERNAL_BACKUP_DEDUP_HOURS)
         self._flag_alert(state, 'no_backup', _no_backup_problem(backup_cfg), now_t, NO_BACKUP_DEDUP_HOURS)
+        self._flag_alert(state, 'restore_drill', _restore_drill_problem(backup_cfg, now_t), now_t,
+                         DRILL_DEDUP_HOURS)
 
         # 磁碟空間：部機同 MySQL container 各自計
         try:

@@ -69,6 +69,8 @@
     "docker_bin": "/usr/local/bin/docker",
     "keep": 14,
     "external_marker": "",
-    "external_max_age_hours": 30
+    "external_max_age_hours": 30,
+    "drill_image": "mysql:8.4",
+    "drill_max_age_days": 100
   }
 }

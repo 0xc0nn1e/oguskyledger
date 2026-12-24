@@ -724,6 +724,15 @@ class BackupTests(SimpleTestCase):
             return proc
         return popen
 
+    def _popen_seq(self, steps, calls=None):
+        """每次叫用 steps 入面下一個 (output, rc)：第一次係主 dump，第二次係 raw tail。"""
+        steps = list(steps)
+
+        def popen(cmd, env, stdout, stderr):
+            output, rc = steps.pop(0)
+            return self._popen(output, rc, calls)(cmd, env, stdout, stderr)
+        return popen
+
     GOOD_DUMP = b'CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n-- Dump completed on 2026-12-12\n'
     NOW = datetime(2026, 12, 12, 4, 30, tzinfo=timezone.utc)
 
@@ -761,7 +770,9 @@ class BackupTests(SimpleTestCase):
                 with self.assertRaises(maintenance.BackupError):
                     maintenance.run_backup(self._plane_history(d), now=self.NOW,
                                            popen=self._popen(output, rc), raw_archive_dir=d)
-                self.assertEqual(list(Path(d).iterdir()), [])
+                # 淨係得抄 raw 存檔用嘅空目錄：冇 dump、冇 raw tail、冇暫存檔
+                self.assertEqual([p.name for p in Path(d).iterdir()], ['raw-archive'])
+                self.assertEqual(list((Path(d) / 'raw-archive').iterdir()), [])
 
     def test_只留最新_keep_份而且唔掂其他檔(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
@@ -775,7 +786,124 @@ class BackupTests(SimpleTestCase):
                                                  'plane_history-20261202T043000Z.sql.gz'])
             self.assertEqual(sorted(p.name for p in d.iterdir() if p.is_file()),
                              ['notes.txt', 'plane_history-20261203T043000Z.sql.gz',
+                              'plane_history-20261212T043000Z.raw-tail.sql.gz',
                               'plane_history-20261212T043000Z.sql.gz'])
+
+    def test_raw_tail_跟主_dump_一齊留一齊刪(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for stamp in ('20261201T043000Z', '20261202T043000Z', '20261203T043000Z'):
+                (d / f'plane_history-{stamp}.sql.gz').write_bytes(b'old')
+                (d / f'plane_history-{stamp}.raw-tail.sql.gz').write_bytes(b'tail')
+            # 主 dump 已經唔喺度嘅 raw tail，同埋唔係備份檔名嘅檔
+            (d / 'plane_history-20261120T043000Z.raw-tail.sql.gz').write_bytes(b'orphan')
+            (d / 'plane_history-notes.raw-tail.sql.gz').write_bytes(b'not ours')
+            (d / 'raw-archive').mkdir()
+            removed = maintenance.prune_backups(d, 2)
+            self.assertEqual(removed, ['plane_history-20261201T043000Z.sql.gz',
+                                       'plane_history-20261120T043000Z.raw-tail.sql.gz',
+                                       'plane_history-20261201T043000Z.raw-tail.sql.gz'])
+            self.assertEqual(sorted(p.name for p in d.iterdir()), [
+                'plane_history-20261202T043000Z.raw-tail.sql.gz', 'plane_history-20261202T043000Z.sql.gz',
+                'plane_history-20261203T043000Z.raw-tail.sql.gz', 'plane_history-20261203T043000Z.sql.gz',
+                'plane_history-notes.raw-tail.sql.gz', 'raw-archive'])
+            # 再跑一次冇嘢可以刪
+            self.assertEqual(maintenance.prune_backups(d, 2), [])
+
+    def test_raw_tail_由最舊未存檔日開始(self):
+        day = date(2026, 12, 12)
+        archived = {day - timedelta(days=n) for n in range(1, 40)}
+        floor = maintenance.tail_floor
+        # 尋日為止全部存咗檔：由今日 00:00 UTC 開始，帶 6 位微秒
+        self.assertEqual(floor(archived, self.NOW), '2026-12-12T00:00:00.000000+00:00')
+        # 今日個檔就算喺度都唔會跳過今日（今日仲寫緊）
+        self.assertEqual(floor(archived | {day}, self.NOW), '2026-12-12T00:00:00.000000+00:00')
+        # 中間穿咗窿（例如等緊補缺口）：由個窿開始
+        self.assertEqual(floor(archived - {date(2026, 12, 9)}, self.NOW), '2026-12-09T00:00:00.000000+00:00')
+        # 乜都未存：由 31 日前開始，即係 MySQL 有嘅全部（只留 30 日）
+        self.assertEqual(floor(set(), self.NOW), '2026-11-11T00:00:00.000000+00:00')
+        # 31 日之前嘅窿唔理：MySQL 已經冇嗰啲 row
+        self.assertEqual(floor(archived - {date(2026, 11, 10)}, self.NOW), '2026-12-12T00:00:00.000000+00:00')
+        # 用 UTC 日：JST 朝早仲係 UTC 尋日
+        early = datetime(2026, 12, 12, 8, 0, tzinfo=timezone(timedelta(hours=9)))
+        self.assertEqual(floor(archived, early), '2026-12-11T00:00:00.000000+00:00')
+
+    def test_raw_tail_淨係_sightings_raw_未存檔嘅_row(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            for n in range(1, 60):   # 尋日為止都存咗檔，淨係 12-10 未存（例如等緊補缺口）
+                (Path(raw) / f'sightings-{date(2026, 12, 12) - timedelta(days=n)}.jsonl.gz').write_bytes(b'x')
+            (Path(raw) / 'sightings-2026-12-10.jsonl.gz').unlink()
+            result = maintenance.run_backup(self._plane_history(d), now=self.NOW,
+                                            popen=self._popen(self.GOOD_DUMP, calls=calls),
+                                            raw_archive_dir=raw)
+            self.assertEqual(len(calls), 2)
+            cmd, env = calls[1]
+            self.assertEqual(cmd[1:5], ['exec', '-e', 'MYSQL_PWD', 'mysql'])
+            self.assertEqual(cmd[-3:], ["--where=seen_at >= '2026-12-10T00:00:00.000000+00:00'",
+                                        'plane_history', 'sightings_raw'])
+            self.assertIn('--single-transaction', cmd)
+            self.assertFalse(any(part.startswith('--ignore-table') for part in cmd))
+            self.assertFalse(any(self.SECRET in part for part in cmd))
+            self.assertEqual(env['MYSQL_PWD'], self.SECRET)
+            self.assertEqual(result['raw_tail'], 'plane_history-20261212T043000Z.raw-tail.sql.gz')
+            self.assertEqual(result['raw_tail_from'], '2026-12-10T00:00:00.000000+00:00')
+            tail = Path(d) / result['raw_tail']
+            self.assertEqual(result['raw_tail_bytes'], tail.stat().st_size)
+            self.assertEqual(tail.stat().st_mode & 0o777, 0o600)
+            # healthcheck 數備份淨係數主 dump
+            self.assertEqual([p.name for p in maintenance.backup_files(d)], [result['file']])
+
+    def test_dump_失敗照樣抄_raw_存檔(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / 'sightings-2026-12-11.jsonl.gz').write_bytes(b'day11')
+            calls = []
+            with self.assertRaises(maintenance.BackupError) as caught:
+                maintenance.run_backup(self._plane_history(d), now=self.NOW,
+                                       popen=self._popen(self.GOOD_DUMP, rc=2, calls=calls),
+                                       raw_archive_dir=raw)
+            self.assertIn('DB dump 失敗', str(caught.exception))
+            self.assertEqual(caught.exception.result, {'raw_archive_copied': 1})
+            self.assertEqual((Path(d) / 'raw-archive' / 'sightings-2026-12-11.jsonl.gz').read_bytes(), b'day11')
+            # 冇主 dump 就唔出 raw tail，亦唔會刪舊備份
+            self.assertEqual(len(calls), 1)
+            self.assertEqual([p.name for p in Path(d).iterdir()], ['raw-archive'])
+
+    def test_raw_tail_失敗主_dump_照留(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            with self.assertRaises(maintenance.BackupError) as caught:
+                maintenance.run_backup(self._plane_history(d), now=self.NOW, raw_archive_dir=raw,
+                                       popen=self._popen_seq([(self.GOOD_DUMP, 0), (b'CREATE TABLE', 0)]))
+            self.assertIn('raw tail 失敗', str(caught.exception))
+            self.assertNotIn('DB dump 失敗', str(caught.exception))
+            result = caught.exception.result
+            self.assertEqual(result['file'], 'plane_history-20261212T043000Z.sql.gz')
+            self.assertNotIn('raw_tail', result)
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()),
+                             ['plane_history-20261212T043000Z.sql.gz', 'raw-archive'])
+
+    def test_抄_raw_存檔失敗照樣做_dump(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw, \
+                mock.patch.object(maintenance, 'sync_raw_archive', side_effect=OSError('disk full')):
+            with self.assertRaises(maintenance.BackupError) as caught:
+                maintenance.run_backup(self._plane_history(d), now=self.NOW, raw_archive_dir=raw,
+                                       popen=self._popen(self.GOOD_DUMP))
+            self.assertIn('抄 raw 存檔失敗：disk full', str(caught.exception))
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()),
+                             ['plane_history-20261212T043000Z.raw-tail.sql.gz',
+                              'plane_history-20261212T043000Z.sql.gz'])
+            self.assertNotIn('raw_archive_copied', caught.exception.result)
+
+    def test_未設定_container_照樣抄_raw_存檔(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
+            (Path(raw) / 'sightings-2026-12-11.jsonl.gz').write_bytes(b'day11')
+            config = self._plane_history(d)
+            config['backup']['container'] = ''
+            with self.assertRaises(maintenance.BackupError) as caught:
+                maintenance.run_backup(config, now=self.NOW, raw_archive_dir=raw,
+                                       popen=self._popen(self.GOOD_DUMP))
+            self.assertEqual(str(caught.exception), 'backup.container 未設定')
+            self.assertEqual(caught.exception.result, {'raw_archive_copied': 1})
 
     def test_raw_存檔抄過去_已有就跳過(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as raw:
@@ -806,6 +934,26 @@ class DailyMaintenanceCommandTests(SimpleTestCase):
                 'mysql': {}, 'backup': {'dir': str(Path(d) / 'not-mounted'), 'container': 'mysql'}}):
             with self.assertRaises(CommandError):
                 call_command('daily_maintenance', '--only', 'backup', stdout=StringIO())
+
+    def test_備份失敗都記低做成咗嘅部分(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        out = StringIO()
+        error = maintenance.BackupError('DB dump 失敗：rc=2')
+        error.result = {'raw_archive_copied': 3}
+        with mock.patch.object(maintenance, 'run_backup', side_effect=error):
+            with self.assertRaises(CommandError):
+                call_command('daily_maintenance', '--only', 'backup', stdout=out)
+        event = json.loads(out.getvalue())
+        self.assertEqual((event['event'], event['error'], event['raw_archive_copied']),
+                         ('backup_failed', 'DB dump 失敗：rc=2', 3))
+        # 冇 .result 嘅 BackupError（例如備份目錄唔見咗）一樣得
+        out = StringIO()
+        with mock.patch.object(maintenance, 'run_backup', side_effect=maintenance.BackupError('目錄唔見咗')):
+            with self.assertRaises(CommandError):
+                call_command('daily_maintenance', '--only', 'backup', stdout=out)
+        self.assertEqual(json.loads(out.getvalue())['error'], '目錄唔見咗')
 
 
 class BackupAlertTests(SimpleTestCase):

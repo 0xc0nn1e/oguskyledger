@@ -71,7 +71,7 @@ push.connie.hk (HMAC)
 - **「初飛来」push**：機種・航空会社コード（コールサイン先頭 3 文字）・機体を初めて受信したときに 1 機につき 1 通送信。例：「★ 第一次見（新航空公司、新註冊號）· PEX32G | VQ-BXG | FA8X | Pelican Express | 百慕達」。3 種類それぞれにスイッチあり（`/push-rules/` の「システム通知」）：新機種と新しい航空会社は初期設定オン、新しい登録番号は 1 日に数機あるため初期設定オフ。記録は `first_seen` テーブル（過去分は `manage.py seed_first_seen` で作成）。コールサインの打ち間違い（機体がすでに別の会社のもの）は新しい航空会社として扱わない
 - **毎日の珍客ランキング**：トップページに「本日の珍客」リスト（`/api/rare`、直近 14 日分を選択可）。機体・機種・航空会社・登録国が過去に何日見られたかで珍しさを採点し、少ないほど高得点。新機種・新しい航空会社は必ず上位に来る。`refresh_stats_cache` が毎時事前計算し（`tracking/services/rare_ranking.py`）、web は `data/rare-ranking.json` を読むだけ
 - **年間まとめ**：`/year/<年>/`（`/year/` は最新の年へ移動）で 1 年分を 1 ページに集約：便数・機体数・機種・運航会社・登録国の合計、最も忙しかった日、機体数が最多の日、最高高度・最速・最長滞在・最遠距離、月別の便数、年間カレンダー、よく来る機体と珍しい機体／機種／運航会社、路線と登録国の TOP 10、時間帯別、米軍機。`daily_maintenance` が毎日事前計算し（`tracking/services/year_review.py`）、web は `data/year-review/<年>.json` を読むだけ。最遠距離は `data/raw-archive/` と受信機履歴ミラー（`data/globe_history/`、ある場合）の位置から計算し、公開版カバレッジ図と同じく 0.05° グリッドに丸めた位置だけを使う。公開するのは整数 km のみで、方位も座標も出さない
-- **Feed watchdog**：15 分ごとに `MAX(sightings_raw.seen_at)` を check、1 時間以上 update が無ければ DB / tar1090 のどちらが落ちたか push alert。同じ job で pass の遅れ、バックアップ、raw アーカイブ、統計 cache、ディスク容量、backfill job、サイトの 500 / ログインロック、ギャップ補完のセルフチェックも監視（下の `healthcheck_alert` を参照）
+- **Feed watchdog**：15 分ごとに `MAX(sightings_raw.seen_at)` を check、1 時間以上 update が無ければ DB / tar1090 のどちらが落ちたか push alert。同じ job で pass の遅れ、バックアップ、raw アーカイブ、統計 cache、ディスク容量、backfill job、サイトの 500 / ログインロック、ギャップ補完のセルフチェックも監視（下の `healthcheck_alert` を参照）。マシン自体が落ちると通知できないので、別のマシンから `/api/health` を定期的に確認する `scripts/external_watchdog.py` もある（下の「外部監視」を参照）
 - **受信ヘルス**：`/stats` 上部のパネルに「この時間帯に見えるはずの常連便のうち、実際に何便見えたか」と 24 時間の推移を表示。常連＝直近の参考日 14 日のうち 10 日以上で観測したコールサイン（受信低下や受信断が合計 3 時間を超えた「不良日」は参考にしないので、障害に合わせて基準が縮むことはない）。観測率が 60% を下回り、直近 60 分の通過数も平常の 8 割未満、という状態が 45 分続くと「受信低下」。feed watchdog では見えない「row は入り続けるが遠い機体だけ静かに消える」ケース（アンテナ、給電線、受信機ソフト）を補う。純粋な統計で、独立した forecast job が 5 分ごとに計算（`forecast/`、Django は import しない）、web は `data/ml/health.json` を読むだけ。デフォルトでは push しない：`forecast.reception_alert` を有効にすると push（00:00〜07:00 JST は送らない。feed 自体が止まった場合は feed watchdog に任せ、二重には鳴らさない）
 - **まもなく通過**（ログイン時のみ）：`/stats` の受信ヘルスの下に、有効な callsign 通知ルールに合う便を 3 時間前から 20 時間後まで一覧表示：通過予測時刻（± 範囲）、通過済み（何分早い／遅い）、範囲を過ぎても未観測のいずれか。予測範囲が受信断と重なった場合は「不明」と表示し、遅延とは扱わない。予測時刻は同じコールサイン・同じダイヤ期間の直近 28 日の通過時刻の中央値、範囲は ± max(8 分, 2.75 × MAD) で、便が現れた場合は約 8 割が範囲内に収まる。直近 14 日の出現率が 7 割未満の便は表示しない。同じ機体が折り返す便は、前の便（直近 28 日の 6 割以上で同じコールサイン）が通過した後、その早着・遅れに合わせて補正する（0.6 倍）。純粋な統計で、この受信機が自分で見たデータだけを使う。予測と実績を毎日記録し、パネルに直近 28 日と便ごとの精度を表示。現時点では一覧のみで、事前通知はなし
 - **時間帯別便数の予測**：`/stats` の「直近 24 時間」ヒストグラムの下のパネルで、今日の時間帯ごとの実績（棒）に予測（階段状の線）と予測範囲（薄い帯）を重ねて表示。パネル見出しのボタンで明日に切り替え。予測＝直近 4 回の同じ曜日（日本の祝日は日曜扱い。祝日は `holidays` パッケージから年ごとに求め、ハードコードしない）・同じ時間帯の中央値で、最大 6 週間さかのぼる。「不良日」と受信断の時間帯は参考にしない。範囲は参考日の最小〜最大を 10% 広げたもの。オフラインで gradient boosting も試したが 1 時間あたり約 1 便しか改善しなかったため、統計版のみ。forecast job が予測と実績を毎日記録し（`data/ml/traffic-log.jsonl`）、パネル下部に直近 28 日の 1 時間あたり平均誤差と、範囲内に収まった時間帯の割合を表示
@@ -107,6 +107,7 @@ cp src/config.example.json src/config.json
 - `globe_history`：受信機の heatmap 履歴のローカルミラー。`enabled`（デフォルト `false`）を有効にするまでコピーしない。`base_url` が空なら `source.aircraft_json_url` から導出（`…/globe_history/`）。`start_date` はどこまで遡って補完するか。`rate_per_sec`（デフォルト 3、上限 5）と `max_requests`（デフォルトは一晩 3000 件、0 = 無制限）は受信機へのリクエスト制限。`alert` を有効にすると、二晩続けて新しいファイルが取れない場合に push する。`track_source` は `/aircraft/<icao>/` の航跡をどこから描くか（`auto`（デフォルト）：その pass のミラーが揃っていればミラーの 15 秒位置、`fallback`：raw が削除済みの場合のみ、`off`：使わない）。`public`（デフォルト `false`）を有効にすると未ログインでもミラーの航跡が見える
 - `forecast.enabled`（デフォルト `false`）：forecast job を入れたら有効にする。`healthcheck_alert` が job の停止を監視するようになる（`data/ml/health.json` が 1 時間以上更新されないと push）。`forecast.reception_alert`（デフォルト `false`）：有効にすると「受信低下」になった時に push、復帰時にも 1 回通知。無効のあいだはシャドーモードで、job は計算と記録（`data/ml/health-YYYY-MM.jsonl` の `would_alert`）だけ行い、push はしない。`forecast.dest.publish`（デフォルト `false`）：目的地の推定を公開するかどうか。無効のあいだはシャドー運用で、job は計算を続け、ログイン時のみ表示される（`/stats` のパネルと機体ページの「≈」）。有効にするとすべての訪問者に表示される。変更後は web の再起動が必要
 - `backup.external_marker` / `backup.external_max_age_hours`：このマシン以外で取るバックアップ（下記「バックアップ」）
+- `backup.drill_max_age_days`（デフォルト 100、0 = 通知しない）/ `backup.drill_image`（デフォルト `mysql:8.4`）：バックアップがあるのに復元演習を何日していなければ通知するか、演習に使う MySQL image（下記「バックアップ」）
 
 MySQL は repo の `compose.yaml` で起動する（MySQL 8.4、container `plane-history-mysql-1`、`127.0.0.1:3308` のみで待ち受け、再起動後は自動で立ち上がる）。パスワードファイルは git に入れない `secrets/` に置く：
 
@@ -192,7 +193,7 @@ done
 - `manage.py browser_bulk_backfill`：Playwright bulk backfill、`registration / country / aircraft_type / operator` 欠けの ICAO を掃いて DB に書き戻し、補完後 HKE / Hong Kong Express かつ callsign ブロードキャスト済みなら `HKE confirm` push（1 日 1 回）。script が失敗したら非ゼロで終了する（launchd の last exit code で分かる）
 - `manage.py enrich_operator`：flight prefix で operator / operator_country を補完し、無ければ `callsign_operators` を引く。既にある operator は上書きしない
 - `manage.py build_passes`：20 分 gap で passes 集計；同時に `callsign_routes`（VRS）と `aircraft_route_snapshots`（FR24）で per-pass FROM / TO を復元
-- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。そのほか個別に監視（それぞれ独自の dedup）：pass が raw より 1 時間以上遅れている、chromium process の溜まり、gunicorn worker timeout、バックアップの期限切れ（`backup.dir` / `backup.external_marker`。どちらも未設定なら週 1 回通知）、raw アーカイブの 1 日以上の遅れ、統計 cache が 3 時間以上更新されない、ディスク容量（マシンと MySQL container 内）、backfill job が 30 分間 1 回も完走しない、`data/django-app.log` に新しい 500 やログインロック、ギャップ補完セルフチェックの連続失敗、受信機履歴のミラーが二晩続けて新しいファイルを取れていない（`globe_history.alert`、デフォルトは off）、forecast job の停止（`forecast.enabled`）、「受信低下」への変化と復帰（`forecast.reception_alert`、デフォルトは off）
+- `manage.py healthcheck_alert`：feed watchdog、1 時間以上 update 無しで alert + DB vs tar1090 のどちらが落ちたか。そのほか個別に監視（それぞれ独自の dedup）：pass が raw より 1 時間以上遅れている、chromium process の溜まり、gunicorn worker timeout、バックアップの期限切れ（`backup.dir` / `backup.external_marker`。どちらも未設定なら週 1 回通知）、バックアップがあるのに復元演習を長くしていない（`backup.drill_max_age_days`、週 1 回通知）、raw アーカイブの 1 日以上の遅れ、統計 cache が 3 時間以上更新されない、ディスク容量（マシンと MySQL container 内）、backfill job が 30 分間 1 回も完走しない、`data/django-app.log` に新しい 500 やログインロック、ギャップ補完セルフチェックの連続失敗、受信機履歴のミラーが二晩続けて新しいファイルを取れていない（`globe_history.alert`、デフォルトは off）、forecast job の停止（`forecast.enabled`）、「受信低下」への変化と復帰（`forecast.reception_alert`、デフォルトは off）
 - `manage.py refresh_stats_cache`：`/api/stats` と `/api/discover` の永続 JSON snapshot をバックグラウンドで事前計算し、`data/stats-cache.json` へアトミックに書き込み（計算失敗時は旧ファイルを保持）。続けて直近 14 日分の珍客ランキングを計算し `data/rare-ranking.json` へ書き込む。2 つは独立しており、片方が失敗してももう片方は更新される。`--only stats` / `--only rare` で片方だけ実行
 - `manage.py daily_maintenance`：`data/` 内で 50 MB を超えた `*.log` / `*.err` を `.1` にリネームし、次回の実行で `.1.gz` に圧縮（各 3 世代保持。gunicorn の access / error log はリネーム後に開き直させる）、続けて MySQL バックアップ（下記「バックアップ」）、続けて VRS から `callsign_routes` と `callsign_operators` を更新、続けて受信機の heatmap 履歴をコピー（`sync_globe_history`）、最後に年間まとめを再計算。`--only rotate` / `--only backup` / `--only vrs` / `--only globe` / `--only year` でどれか一つだけ実行
 - `manage.py sync_globe_history`：受信機の `globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`（UTC の 30 分ごとに 1 ファイル）を `data/globe_history/` にコピーする。新しい順に取得し、ファイルごとに検証（gzip、レコード長、時刻がその 30 分に収まること）してから保存、保存済みのファイルは決して上書きしない。いつ中断しても再開でき、受信機側に無い slot は `mirror-state.json` に記録して再取得しない。`globe_history.enabled` が off なら `globe_history_skipped` を出すだけ（`--force` で実行）。`--max-requests 0` で履歴を一度に補完（約 12,800 リクエスト、毎秒 3 件で約 70 分。1 回の実行は最長 30 分で止まり、次回が続きから再開）。`--probe` は受信機のファイルが想定どおりかを読み取りのみで確認、`--verify-db` はミラーの 1 slot を `sightings_raw` と突き合わせ、`--retry-bad` は検証に失敗した slot を再試行。実行後、そろった日（48 slot すべて確定）を全期間カバレッジ用の `data/coverage-history.json` に追加する。`--no-sync` はこの処理だけを行い、ネットワークには触れない。形式は `tracking/services/globe_heatmap.py` を参照
@@ -203,6 +204,8 @@ done
 - `manage.py import_vrs_routes`：[VRS standing-data](https://github.com/vradarserver/standing-data)（CC0）を `data/vrs-standing-data/` に sparse clone／更新し、`callsign_routes` を再構築：受信機から 400 km 以内を通る航路だけを残し、複数区間の航路は受信機に一番近い区間を選び、空港名は「都市 (IATA)」（都市名は FR24 の旧データの表記に合わせる）。同じ実行で `callsign_operators`（callsign の符号 → 航空会社名。名前の選び方は `src/vrs_lookup.py`）も再構築する。`--backfill-passes` で VRS に航路がある過去の pass を VRS に置き換え（元の値は先に `data/route-backfill-*.jsonl.gz` へ書き出す）、`--backfill-operators` で航空会社名の無い過去の pass を補完（元の値は `data/operator-backfill-*.jsonl.gz` へ）、`--no-fetch` はネットに出ない、`--dry-run` は件数を数えるだけ
 - `manage.py normalise_countries`：`aircraft_registry_cache` と `aircraft_passes` の国名を中国語に統一（対照表は `src/country_names.py`）。デフォルトはプレビューのみで、`--apply` で書き込む。変更前の値は先に `data/country-fix-*.jsonl.gz` へ書き出す。登録記号の無い機体は ICAO ブロックから国を推定しない（ほとんどがノイズか設定ミスのトランスポンダ）
 - `manage.py seed_first_seen`：`aircraft_passes` と registry から `first_seen` テーブルを作成（機体・機種・航空会社コードごとの初受信記録。「初飛来」push が何が新しいかを判断するのに使う）。既定はプレビューのみ、`--apply` で書き込み。何度実行しても不足分だけ追加
+- `manage.py restore_raw_archive`：`data/raw-archive/` の日別ファイルを `sightings_raw` に読み戻す（バックアップから DB を復元した後に使う。下記「バックアップ」）。MySQL に 1 行も無い日だけを補い、デフォルトでは保持期間（30 日）内の日だけを対象にする。デフォルトはプレビューで、`--apply` で書き込む。`--from` / `--to` で UTC 日を指定、`--new-ids` は MySQL に新しい id を振らせる（アーカイブの id が既存の row と衝突したときだけ必要）、`--include-expired` は保持期間を過ぎた日も書く（pipeline の次の prune でまた消える。一時的な分析用）
+- `manage.py restore_drill`：復元演習（下記「バックアップ」）：バックアップを使い捨ての MySQL container に復元して確認する。稼働中の DB には触れない。`--dump` / `--tail` でバックアップファイルを指定、`--raw-days` で raw アーカイブの最新何日分を確認するか指定。結果は `data/restore-drill.json` に書く
 - `manage.py unlock_login`：ログイン失敗の回数をクリアし、すぐロックを解除
 
 過渡期：management command はすべて thin wrapper（`tracking/services/runner.py` → `subprocess.run`）で、中身は旧 `src/*.py` の logic を実行。第二期で `tracking/services/` + `enrichment/services/` に import 方式へ徐々に refactor 予定。
@@ -223,6 +226,7 @@ done
 - `data/year-review/<年>.json`：年間まとめ（`daily_maintenance` が書き、`/api/year/<年>` は読むだけ）。同じディレクトリの `range-cache.json` は日ごとの最遠距離の内部 cache で、配信しない
 - `data/login-throttle/`：ログイン失敗の回数（ファイル cache、gunicorn の worker 間で共有）
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：ギャップ補完と受信機ページ照会の状態
+- `data/restore-drill.json`：前回の復元演習の結果（`restore_drill` が書き、`healthcheck_alert` が読む）
 - `data/globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`：受信機の heatmap 履歴のミラー（`sync_globe_history` が書き、内容は受信機側と同一。年間約 150 MB）。同じディレクトリの `mirror-state.json` は受信機側に無い slot と前回の実行結果を記録する
 - `data/coverage-history.json`：全期間カバレッジ図の日別集計（各日・各方位の最遠距離。`sync_globe_history` が書き、`refresh_stats_cache` が読む。配信はしない）。単独の飛び点は数えない（同じ機体の連続 2 点、または 2 機目による裏付けが必要）。過去の日は計算時の `receiver.lat` / `lon` のまま。座標を変えて再計算したいときは、このファイルを改名してから `manage.py sync_globe_history --no-sync` を実行する
 - `data/ml/`：forecast job の出力（書くのはこの job だけ）。`health.json`（受信ヘルス、`/api/forecast` が読む）、`state.json`（状態機械と当日の累計）、`baselines.json`（昨日と今日の常連表、今日の通過数の参考。毎日最初の tick で再構築）、`days.jsonl`（日ごとの集計：受信低下と受信断の分数、不良日かどうか。追記のみ）、`health-YYYY-MM.jsonl`（tick ごとに 1 行、`would_alert` 付き）、`traffic.json`（今日と明日の時間帯別予測と範囲、今日の経過済み時間帯は実績付き。`/api/forecast` が読む）、`traffic-base.json`（予測そのもの。毎日最初の tick で再構築）、`traffic-log.jsonl`（1 日 1 行の予測対実績。追記のみ）、`winds.json`（現在の高度別の風とジェット気流。`/api/forecast` が読む）、`winds-daily.jsonl`（1 日 1 行のジェット気流の強さ。追記のみ）、`pass-forecast.json`（通知ルールに合う便の通過予測と現在の状況。`/api/forecast` が読む）、`pass-base.json`（昨日・今日・明日の全常連便の予測時刻と前の便の対応表。毎日最初の tick で再構築）、`pass-log.jsonl`（予測 1 件につき 1 行の予測対実績。一昨日分まで記録、追記のみ。初回は直近 28 日分を補い、新しく追加したルールは追加した日から記録）、`dest.json`（直近 28 日の路線の無い便について推定した目的地の地域と自己チェックの結果。1 時間ごとに再構築。`/api/forecast` が要約を、`/api/aircraft` が通過ごとの推定を読む）、`dest-log.jsonl`（推定 1 件につき 1 行：日付、pass、コールサイン、地域、情報源。昨日分まで記録（日付が変わって 1 時間後に締める。深夜 0 時前後の通過が終わるのを待つため）、追記のみ。初回は直近 28 日分を補い `seeded` を付ける。後からそのコールサインに `callsign_routes` の路線が付いたら答え合わせに使う）。どの出力にも位置・距離・方位は含まない
@@ -230,7 +234,13 @@ done
 
 ## バックアップ
 
-`daily_maintenance` が毎日 04:30 に `docker exec … mysqldump --single-transaction` で `plane_history` DB をバックアップし（`sightings_raw` は除外：MySQL には 30 日分しか残らず、長期の raw は `data/raw-archive/` にある）、gzip して `backup.dir` に書き込む。ついでに `data/raw-archive/` の日別ファイルのうちまだ無いものを `backup.dir/raw-archive/` へコピー。DB バックアップは最新 14 個を保持（`backup.keep`）、raw アーカイブは削除しない。
+`daily_maintenance` が毎日 04:30 に次の 3 つを行う。それぞれ独立していて、1 つが失敗しても残りは実行し、最後にまとめてエラーを報告する：
+
+1. `data/raw-archive/` の日別ファイルのうちまだ無いものを `backup.dir/raw-archive/` へコピー。DB を使わないので、DB が落ちている日でもコピーできる。バックアップ側の日別ファイルは削除しない
+2. メイン dump `plane_history-<UTC 時刻>.sql.gz`：`docker exec … mysqldump --single-transaction` で `plane_history` DB をバックアップ。`sightings_raw` は除外（MySQL には 30 日分しか残らず、長期の raw は `data/raw-archive/` にある）
+3. raw tail `plane_history-<同じ時刻>.raw-tail.sql.gz`：`sightings_raw` のテーブル定義と、まだアーカイブされていない日（通常は当日のみ）の row。メイン dump が成功したときだけ作る
+
+この 3 つがそろって完全な復元になる。メイン dump は最新 14 個を保持（`backup.keep`）し、raw tail は対になるメイン dump と一緒に保持・削除する。
 
 - 有効化：外付けディスク / NAS にディレクトリを作り、`src/config.json` → `backup.dir` に設定。`backup.container` は MySQL の Docker container 名（repo の `compose.yaml` なら `plane-history-mysql-1`）。`dir` が空なら無効で、`daily_maintenance` は `backup_skipped` を出すだけ
 - ディレクトリが無ければ失敗扱いで、**自動作成はしない**：ディスク未接続時に黙ってシステムディスクへ書かないため
@@ -239,13 +249,30 @@ done
 - `healthcheck_alert`：`backup.dir` 設定時、ディレクトリが無い・バックアップがまだ無い・最新が 36 時間以上前のいずれかで push（24 時間 dedup）
 - このマシン以外で取るバックアップ（例：別の script が毎日 NAS へ送る）：その script が成功するたびに書くマーカーファイルのパスを `backup.external_marker` に設定する。マーカーが見つからない、または `backup.external_max_age_hours`（デフォルト 30）より古いと `healthcheck_alert` が push する。`backup.dir` と `backup.external_marker` が両方とも空ならデータはこのマシンにしか無いので、週 1 回通知する
 - 手動バックアップ：`.venv/bin/python manage.py daily_maintenance --only backup`
-- 復元：先に ingest / backfill job を `launchctl bootout` してから以下を実行（バックアップ内の table を DROP して作り直す。`sightings_raw` はそのまま）：
+- 復元演習：`.venv/bin/python manage.py restore_drill`。バックアップが使えるかどうかは復元してみないと分からない。使い捨ての MySQL container（名前は `plane-history-restore-drill-<ランダム>`、`127.0.0.1` のランダムな port のみ、768 MB／1 CPU に制限、image は `backup.drill_image`、ローカルに無くても自動では pull しない）を起動してバックアップを流し込み、table がそろっているか、主要な table に row があるか、最新の pass がいつか、raw アーカイブの最新 2 日分を書き戻せるかを確認して、container を削除する。**稼働中の DB には触れない。** 引数なしなら `backup.dir` の最新のバックアップを使い、`backup.dir` が未設定ならその場で dump を作って試す（手順と dump の形式は確認できるが、別の場所に置いたバックアップそのものは確認できない）。NAS にあるバックアップは、ファイルを 1 つ取ってきて `restore_drill --dump <ファイル>`（DB 全体の mysqldump なら何でも可。このプロジェクトのメイン dump なら `--tail <raw tail>` を付ける）。結果は `data/restore-drill.json` に書く。バックアップがあるのに演習をしたことがない、前回が失敗、または `backup.drill_max_age_days`（デフォルト 100）日を超えて実施していない場合、`healthcheck_alert` が週 1 回通知する
+- 復元：先に ingest / backfill job を `launchctl bootout` してから、以下の 3 ステップを順に実行する。メイン dump は含まれる table を DROP して作り直す。raw tail は `sightings_raw` を DROP して作り直すので、必ず `restore_raw_archive` の**前**に流し込むこと。`restore_raw_archive` は保持期間（30 日）内で MySQL に 1 行も無い日を `data/raw-archive/` から読み戻す（デフォルトはプレビュー、`--apply` で書き込み）。新しい MySQL でも `src/init_db.py` を別に実行する必要はない。マシンのディスクごと失った場合は、先に `backup.dir/raw-archive/` を `data/raw-archive/` へコピーして戻す
 
 ```bash
 read -rs MYSQL_PWD && export MYSQL_PWD
-gunzip -c <backup.dir>/plane_history-YYYYMMDDTHHMMSSZ.sql.gz \
-  | docker exec -i -e MYSQL_PWD <container> mysql -u plane_history plane_history
+for f in plane_history-YYYYMMDDTHHMMSSZ.sql.gz plane_history-YYYYMMDDTHHMMSSZ.raw-tail.sql.gz; do
+  gunzip -c "<backup.dir>/$f" | docker exec -i -e MYSQL_PWD <container> mysql -u plane_history plane_history
+done
+.venv/bin/python manage.py restore_raw_archive --apply
 ```
+
+## 外部監視
+
+`healthcheck_alert` はサイトと同じマシンで動くので、マシンが落ちた、再起動後まだログインしていない（launchd job はログイン後に起動する）、ネットワークが切れた、といった場合は自分では通知できない。`scripts/external_watchdog.py` は単体で動く script（Python 3 の標準ライブラリのみ、repo は不要）で、別のマシン（NAS など）にコピーして cron／タスクスケジューラから 5 分ごとに実行する：
+
+```bash
+python3 external_watchdog.py --url mac=http://192.168.x.x:8765/api/health \
+    --push-secret-file /path/to/push-secret --state-file /path/to/watchdog-state.json
+```
+
+- `--url 名前=URL` は複数指定でき（例：マシンに直接と公開 URL 経由）、それぞれ別々に数える。HTTP 200 かつ `status` が `ok` なら正常（サイトと DB が動いている状態。受信機の停止はマシン自身の `healthcheck_alert` が通知する）。URL の host は `django.allowed_hosts` に入っている必要がある
+- 2 回連続（`--fail-after`）で異常なら通知し、その後は 6 時間ごと（`--repeat-hours`）に再通知、復旧時に 1 回通知する。通知を送れなかった場合は次回の実行で再試行する
+- 通知方法は 2 つで、少なくとも 1 つ必要：`--push-secret-file`（このプロジェクトと同じ HMAC push。secret は `chmod 600` のファイルに置く）と `--notify-command`（ローカルのコマンドを実行し、通知文を最後の引数として渡す。NAS 自身の通知ツールなど）。push server が同じマシンや同じネットワークにあると、マシンが落ちたときや家全体のネットワークが切れたときは push も届かないので、そのときは 2 つ目の方法が頼りになる
+- `--dry-run`：確認して結果を表示するだけで、通知せず state ファイルも変更しない。導入前の確認用
 
 ## Web UI
 

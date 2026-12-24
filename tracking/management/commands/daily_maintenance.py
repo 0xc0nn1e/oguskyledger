@@ -41,7 +41,8 @@ class Command(BaseCommand):
                 result = maintenance.run_backup(settings.PLANE_HISTORY)
                 self._emit('backup_skipped' if 'skipped' in result else 'backup', result)
             except maintenance.BackupError as e:
-                self._emit('backup_failed', {'error': str(e)})
+                # 做成咗嘅部分（例如 raw 存檔照樣抄咗）一齊記低
+                self._emit('backup_failed', {'error': str(e), **getattr(e, 'result', {})})
                 errors.append(f'備份：{e}')
         if only in (None, 'vrs'):
             # build_passes 只重算最近 3 日，所以每日更新唔會改到舊 pass：舊 pass 保留當時嘅航線

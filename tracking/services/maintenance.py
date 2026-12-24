@@ -14,7 +14,11 @@ master 同 worker 重開；搵唔到 web job 嘅 pid 就唔郁呢兩個檔，免
   mysqldump。`-e MYSQL_PWD` 冇寫值 = 照抄 docker client 自己嘅環境變數入 container，所以密碼
   唔會出現喺任何 argv（`ps` 睇得到 argv）。MySQL 8 已經將 MYSQL_PWD 標做 deprecated；將來真係
   拎走嘅話 mysqldump 會登入失敗、command 回非 0，備份過期 healthcheck 就會 alert。
-- 唔備份 sightings_raw：MySQL 只留 30 日，長期 raw 靠 data/raw-archive/ 每日存檔，呢度順手抄埋過去。
+- 主 dump 唔包 sightings_raw：MySQL 只留 30 日，長期 raw 靠 data/raw-archive/ 每日存檔，呢度順手抄埋過去。
+  另外出一個細嘅 raw tail（`…raw-tail.sql.gz`）：sightings_raw 嘅表結構，加未存檔嗰幾日嘅 row。
+  主 dump ＋ raw tail ＋ raw 存檔（`manage.py restore_raw_archive`）先係完整嘅還原，唔使再跑 init_db。
+- 三樣（抄 raw 存檔、主 dump、raw tail）各自做：一樣失敗照做其餘，最後先報錯。raw 存檔唔使 DB，
+  DB 死咗嗰日照樣抄到。
 - 目錄唔存在就當失敗，唔會自動建立：外置碟 / NAS 冇掛嗰陣自動建立，會靜靜雞寫落系統碟。
 - 備份有 auth_user 密碼 hash 同 session，全部用 mkstemp（0600 權限）寫，再 os.replace 做正式檔名。
 """
@@ -28,8 +32,10 @@ import subprocess
 import tempfile
 import threading
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from src import raw_archive
 
 ROTATE_BYTES = 50 * 1024 * 1024   # log 超過 50 MB 先 rotate
 KEEP_GENERATIONS = 3              # 每個 log 留幾多代 .gz
@@ -43,10 +49,20 @@ DEFAULT_DOCKER_BIN = '/usr/local/bin/docker'
 # 即係最少漏咗一次，又容得落遲少少先行。
 DEFAULT_EXTERNAL_MAX_AGE_HOURS = 30
 DEFAULT_KEEP_BACKUPS = 14
-SKIP_TABLES = ('sightings_raw',)
+# 還原演習（tracking/services/restore_drill.py）：用邊個 image 開演習 container（同 compose.yaml
+# 嘅 server 同一個版本），同埋幾耐冇做就提（一季多少少；0 = 唔提）
+DEFAULT_DRILL_IMAGE = 'mysql:8.4'
+DEFAULT_DRILL_MAX_AGE_DAYS = 100
+RAW_TABLE = 'sightings_raw'
+SKIP_TABLES = (RAW_TABLE,)
 DUMP_TIMEOUT = 30 * 60            # mysqldump 正常一分鐘內完，卡死就殺
 BACKUP_NAME = 'plane_history-%Y%m%dT%H%M%SZ.sql.gz'   # 檔名帶 UTC 開始時間
 _BACKUP_RE = re.compile(r'^plane_history-\d{8}T\d{6}Z\.sql\.gz$')
+# raw tail 同主 dump 同一個時間戳，還原嗰陣一對一對咁用
+TAIL_NAME = 'plane_history-%Y%m%dT%H%M%SZ.raw-tail.sql.gz'
+_TAIL_RE = re.compile(r'^(plane_history-\d{8}T\d{6}Z)\.raw-tail\.sql\.gz$')
+# 搵「最舊未存檔日」嗰陣向後睇幾多日：MySQL 只留 30 日 raw（src/prune_raw.py 嘅 RETENTION_DAYS），多睇一日
+TAIL_LOOKBACK_DAYS = 31
 _DUMP_TRAILER = b'-- Dump completed'
 
 
@@ -159,6 +175,7 @@ def backup_settings(plane_history):
     嘅檔。有設定嘅話 healthcheck_alert 會睇佢幾耐冇更新，呢度唔會寫佢。
     """
     cfg = plane_history.get('backup') or {}
+    drill_days = cfg.get('drill_max_age_days')
     return {
         'dir': str(cfg.get('dir') or '').strip(),
         'container': str(cfg.get('container') or '').strip(),
@@ -166,12 +183,21 @@ def backup_settings(plane_history):
         'keep': max(1, int(cfg.get('keep') or DEFAULT_KEEP_BACKUPS)),
         'external_marker': str(cfg.get('external_marker') or '').strip(),
         'external_max_age_hours': float(cfg.get('external_max_age_hours') or DEFAULT_EXTERNAL_MAX_AGE_HOURS),
+        'drill_image': str(cfg.get('drill_image') or DEFAULT_DRILL_IMAGE).strip(),
+        # 0 係有意思嘅值（唔提），所以唔可以用 `or`
+        'drill_max_age_days': max(0.0, float(DEFAULT_DRILL_MAX_AGE_DAYS if drill_days is None else drill_days)),
     }
 
 
 def backup_files(target):
     """備份目錄入面嘅備份檔，舊到新（檔名帶 UTC 時間，字母序就係時間序）。"""
     return sorted(p for p in Path(target).iterdir() if p.is_file() and _BACKUP_RE.match(p.name))
+
+
+def tail_for(dump):
+    """主 dump 嗰份 raw tail 嘅路徑（同一個時間戳，檔名格式睇 TAIL_NAME）；個檔未必存在。"""
+    dump = Path(dump)
+    return dump.with_name(dump.name[:-len('.sql.gz')] + '.raw-tail.sql.gz')
 
 
 def backup_time(name):
@@ -185,6 +211,29 @@ def dump_command(docker_bin, container, user, database):
             'mysqldump', '-u', user, '--single-transaction', '--no-tablespaces',
             *[f'--ignore-table={database}.{table}' for table in SKIP_TABLES],
             database]
+
+
+def tail_floor(archived, now):
+    """raw tail 由邊個時間開始：最近 TAIL_LOOKBACK_DAYS 日入面最舊嗰個未存檔 UTC 日嘅 00:00。
+
+    今日一定未存檔，所以最遲係今日 00:00；存檔中間穿咗窿（例如等緊補缺口）就由個窿開始。
+    回 `seen_at` 比較用嘅字串（帶 6 位微秒，原因睇 raw_archive.iso_bound）。
+    """
+    today = now.astimezone(timezone.utc).date()
+    day = today - timedelta(days=TAIL_LOOKBACK_DAYS)
+    while day < today and day in archived:
+        day += timedelta(days=1)
+    return raw_archive.iso_bound(raw_archive.day_start(day))
+
+
+def tail_command(docker_bin, container, user, database, floor):
+    """raw tail 嘅 argv：sightings_raw 嘅表結構，加 `seen_at >= floor` 嘅 row。
+
+    docker exec 唔經 shell，`--where=…` 成個係一個 argument；floor 係 code 自己砌嘅時間字串。
+    """
+    return [docker_bin, 'exec', '-e', 'MYSQL_PWD', container,
+            'mysqldump', '-u', user, '--single-transaction', '--no-tablespaces',
+            f"--where=seen_at >= '{floor}'", database, RAW_TABLE]
 
 
 def _verify_gzip(path):
@@ -239,12 +288,22 @@ def _write_dump(cmd, env, final, secret, popen, timeout):
 
 
 def prune_backups(target, keep):
-    """只留最新 keep 份；淨係刪符合備份檔名格式嘅檔，目錄入面其他嘢唔掂。"""
+    """只留最新 keep 份 dump 同佢哋嘅 raw tail；淨係刪符合備份檔名格式嘅檔，目錄入面其他嘢唔掂。
+
+    冇咗主 dump 嘅 raw tail（主 dump 啱啱刪咗，或者俾人手刪咗）一齊刪：得 tail 冇 dump 還原唔到。
+    """
     files = backup_files(target)
     old = files[:-keep] if len(files) > keep else []
     for p in old:
         p.unlink()
-    return [p.name for p in old]
+    removed = [p.name for p in old]
+    kept = {p.name[:-len('.sql.gz')] for p in files[len(old):]}
+    for p in sorted(Path(target).iterdir()):
+        m = _TAIL_RE.match(p.name)
+        if m and p.is_file() and m.group(1) not in kept:
+            p.unlink()
+            removed.append(p.name)
+    return removed
 
 
 def sync_raw_archive(src_dir, dst_dir):
@@ -272,31 +331,53 @@ def sync_raw_archive(src_dir, dst_dir):
 
 def run_backup(plane_history, now=None, popen=subprocess.Popen, raw_archive_dir=None,
                timeout=DUMP_TIMEOUT):
-    """做一次備份。backup.dir 未設定回 {'skipped': …}；任何失敗 raise BackupError。"""
+    """做一次備份。backup.dir 未設定回 {'skipped': …}。
+
+    抄 raw 存檔、主 dump、raw tail 各自做：一樣失敗照做其餘，最後先 raise BackupError
+    （`.result` 係做成咗嘅部分）。raw tail 要有主 dump 先做，得 tail 冇 dump 還原唔到。
+    """
     cfg = backup_settings(plane_history)
     if not cfg['dir']:
         return {'skipped': 'backup.dir 未設定'}
     target = Path(cfg['dir'])
     if not target.is_dir():
         raise BackupError(f'備份目錄唔存在：{target}（外置碟 / NAS 冇掛？）')
-    if not cfg['container']:
-        raise BackupError('backup.container 未設定')
-
-    mysql = plane_history['mysql']
-    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    final = target / now.strftime(BACKUP_NAME)
-    cmd = dump_command(cfg['docker_bin'], cfg['container'], mysql['user'], mysql['database'])
-    env = {**os.environ, 'MYSQL_PWD': mysql['password']}
-    try:
-        size, plain = _write_dump(cmd, env, final, mysql['password'], popen, timeout)
-    except OSError as e:
-        raise BackupError(f'寫唔到備份：{e}') from e
-
     if raw_archive_dir is None:
-        from src.raw_archive import ARCHIVE_DIR as raw_archive_dir
+        raw_archive_dir = raw_archive.ARCHIVE_DIR
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    result, problems = {}, []
+
+    # raw 存檔唔使 DB，最先做：DB 或者 docker 死咗嗰日照樣抄到
     try:
-        copied = sync_raw_archive(raw_archive_dir, target / 'raw-archive')
+        result['raw_archive_copied'] = len(sync_raw_archive(raw_archive_dir, target / 'raw-archive'))
     except OSError as e:
-        raise BackupError(f'DB 備份完成，但抄 raw 存檔失敗：{e}') from e
-    return {'file': final.name, 'bytes': size, 'sql_bytes': plain,
-            'removed': prune_backups(target, cfg['keep']), 'raw_archive_copied': len(copied)}
+        problems.append(f'抄 raw 存檔失敗：{e}')
+
+    if not cfg['container']:
+        problems.append('backup.container 未設定')
+    else:
+        mysql = plane_history['mysql']
+        env = {**os.environ, 'MYSQL_PWD': mysql['password']}
+        where = (cfg['docker_bin'], cfg['container'], mysql['user'], mysql['database'])
+        final = target / now.strftime(BACKUP_NAME)
+        try:
+            size, plain = _write_dump(dump_command(*where), env, final, mysql['password'], popen, timeout)
+        except (BackupError, OSError) as e:
+            problems.append(f'DB dump 失敗：{e}')
+        else:
+            result.update(file=final.name, bytes=size, sql_bytes=plain)
+            floor = tail_floor(raw_archive.archived_days(raw_archive_dir), now)
+            tail = tail_for(final)
+            try:
+                size, _ = _write_dump(tail_command(*where, floor), env, tail, mysql['password'],
+                                      popen, timeout)
+                result.update(raw_tail=tail.name, raw_tail_bytes=size, raw_tail_from=floor)
+            except (BackupError, OSError) as e:
+                problems.append(f'raw tail 失敗：{e}')
+            result['removed'] = prune_backups(target, cfg['keep'])
+
+    if problems:
+        error = BackupError('；'.join(problems))
+        error.result = result
+        raise error
+    return result
