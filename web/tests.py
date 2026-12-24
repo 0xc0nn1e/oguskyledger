@@ -4,6 +4,7 @@
 """
 
 import json
+from unittest import mock
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
@@ -487,3 +488,67 @@ class JsonLogTests(SimpleTestCase):
         self.assertTrue(handler['filename'].endswith('data/django-app.log'))
         self.assertEqual(settings.LOGGING['loggers']['django.request']['level'], 'ERROR')
         self.assertIn('web', settings.LOGGING['loggers'])
+
+
+class PushRulesSystemAlertTests(SimpleTestCase):
+    """/push-rules/ 「系統提示」：直升機群集同緊急 squawk 兩個開關。"""
+
+    def test_每個開關都有_checkbox_同三語字(self):
+        from web import views
+        from web._legacy_strings import STRINGS
+        from web.models import SiteConfig
+        source = get_template('web/push_rules.html').template.source
+        for name in views.SYSTEM_ALERT_FIELDS:
+            self.assertIn(f'name="{name}"', source)
+            SiteConfig._meta.get_field(name)    # 冇呢個欄會 raise
+        keys = ('push_squawk_label', 'push_squawk_desc', 'push_first_type_label', 'push_first_airline_label',
+                'push_first_airframe_label', 'push_first_desc')
+        for lang in ('hk', 'jp', 'en'):
+            for key in keys:
+                self.assertTrue(STRINGS[lang][key], (lang, key))
+
+    def test_新註冊號_push_預設關_其餘預設開(self):
+        from web.models import SiteConfig
+        defaults = {f.name: f.default for f in SiteConfig._meta.fields}
+        self.assertIs(defaults['first_seen_airframe_enabled'], False)
+        for name in ('squawk_alert_enabled', 'first_seen_type_enabled', 'first_seen_airline_enabled'):
+            self.assertIs(defaults[name], True)
+
+    def test_儲存會寫晒每個開關(self):
+        from web import views
+        cfg = mock.Mock(**{**dict.fromkeys(views.SYSTEM_ALERT_FIELDS, False), 'heli_cluster_enabled': True})
+        request = RequestFactory().post('/push-rules/', {
+            'action': 'system', 'squawk_alert_enabled': 'on', 'first_seen_airframe_enabled': 'on'})
+        request.user = mock.Mock(is_authenticated=True)
+        with mock.patch.object(views.SiteConfig, 'load', return_value=cfg):
+            response = views.PushRulesView.as_view()(request)
+        self.assertEqual(response.status_code, 302)
+        self.assertIs(cfg.squawk_alert_enabled, True)
+        self.assertIs(cfg.first_seen_airframe_enabled, True)
+        self.assertIs(cfg.heli_cluster_enabled, False)   # 冇剔 = 關
+        self.assertIs(cfg.first_seen_type_enabled, False)
+        cfg.save.assert_called_once()
+
+
+class HomeRareRankingTests(SimpleTestCase):
+    """首頁「今日稀客」panel：template、JS 同三語字串要夾得埋。"""
+
+    def test_template_有_panel_預設收埋(self):
+        source = get_template('web/home.html').template.source
+        self.assertIn('id="rare-section" hidden', source)
+        for element_id in ('rare-title', 'rare-meta', 'rare-grid'):
+            self.assertIn(f'id="{element_id}"', source)
+
+    def test_JS_用到嘅字串同每個_badge_三語都有(self):
+        import re
+
+        from tracking.services import rare_ranking
+        from web._legacy_strings import STRINGS
+        script = (settings.BASE_DIR / 'static' / 'js' / 'home.js').read_text(encoding='utf-8')
+        self.assertIn('/api/rare?day=', script)
+        keys = set(re.findall(r'T\.(home_rare_\w+)', script)) | {'home_rare_tip'}
+        keys |= {'rare_b_' + badge for badge in rare_ranking.BADGES}
+        self.assertGreaterEqual(len(keys), 15)
+        for lang in ('hk', 'jp', 'en'):
+            for key in sorted(keys):
+                self.assertTrue(STRINGS[lang].get(key), (lang, key))

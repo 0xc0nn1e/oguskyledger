@@ -284,12 +284,85 @@ let _homeLoadSeq = 0;
 async function load() {
   // 快手連換日期時，遲返嚟嘅舊 response 唔可以覆寫新揀嗰日
   const seq = ++_homeLoadSeq;
+  loadRare();   // 稀客排行另外攞，唔等 /api/today
   document.getElementById('groups').innerHTML = `<div class="loading">${esc(T.loading)}</div>`;
   const res = await fetch(`/api/today?day=${currentDay}`);
   const data = await res.json();
   if (seq !== _homeLoadSeq) return;
   render(data);
   // 重新 render 完要重套現有 search，唔係 extra row 同無關行會走樣
+  if (searchInput.value.trim()) applyFilter();
+}
+
+// ===== 每日稀客排行（/api/rare：每個鐘預先計好，只有最近 14 日）=====
+const RARE_SHOWN = 10;
+let _rareSeq = 0;
+let _rareRange = null;   // 上次 response 講嘅 {from, to}：範圍外嘅日子唔使問 server
+async function loadRare() {
+  const seq = ++_rareSeq;
+  const sec = document.getElementById('rare-section');
+  if (_rareRange && (currentDay < _rareRange.from || currentDay > _rareRange.to)) { sec.hidden = true; return; }
+  try {
+    const res = await fetch(`/api/rare?day=${currentDay}`);
+    if (seq !== _rareSeq) return;
+    if (!res.ok) { sec.hidden = true; return; }   // 未計好（503）或者太舊嘅日子（404）：收埋個 panel
+    renderRare(await res.json());
+  } catch { sec.hidden = true; }
+}
+function hmJst(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return '—';
+  const j = new Date(d.getTime() + 9*3600*1000);
+  return `${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}`;
+}
+function rareRow(it, extra) {
+  const hay = [it.icao, it.registration, it.type, it.airline, it.country, it.flight]
+    .filter(Boolean).map(s => String(s).toLowerCase()).join(' ');
+  const seen = it.seen || {};
+  const days = (k) => seen[k] == null ? '—' : seen[k] + 'd';
+  const tip = `score ${it.score} · TYPE ${days('type')} · AIRLINE ${days('airline')}`
+    + ` · COUNTRY ${days('country')} · AIRFRAME ${days('airframe')}`;
+  const badges = (it.badges || []).map(b =>
+    `<span class="rare-badge${b.startsWith('new_') ? ' new' : ''}">${esc(T['rare_b_' + b] || b)}</span>`);
+  if (it.military) badges.push(`<span class="rare-badge">${esc(T.lbl_mil || 'MIL')}</span>`);
+  const seenTxt = seen.airframe === 0
+    ? (T.home_rare_seen_first || 'FIRST')
+    : (T.home_rare_seen_days || '{n} D').replace('{n}', seen.airframe);
+  return `
+  <div class="flight${extra ? ' extra' : ''}" data-search="${esc(hay)}" title="${esc(tip)}">
+    <div class="rank">${it.rank}</div>
+    <div class="reg"><a href="/aircraft/${esc(it.icao)}/">${esc(it.registration || String(it.icao).toUpperCase())}</a></div>
+    <div class="type">${esc(it.type || '—')}</div>
+    <div class="op-name">${esc(it.airline || '—')}</div>
+    <div class="country">${esc(it.country || '—')}</div>
+    <div class="why">${badges.join('')}</div>
+    <div class="seen">${esc(seenTxt)}</div>
+    <div class="last">${esc(hmJst(it.last_seen))}</div>
+  </div>`;
+}
+function renderRare(d) {
+  if (d.available) _rareRange = d.available;
+  const sec = document.getElementById('rare-section');
+  const group = sec.querySelector('.group');
+  document.getElementById('rare-title').textContent = d.day === todayStr
+    ? (T.home_rare_title_today || 'RARE VISITORS')
+    : (T.home_rare_title_day || 'RARE VISITORS · {d}').replace('{d}', d.day);
+  document.getElementById('rare-meta').textContent = (T.home_rare_meta || '{n} · {t}')
+    .replace('{n}', d.qualified).replace('{t}', hmJst(d.generated_at));
+  const items = d.items || [];
+  const grid = document.getElementById('rare-grid');
+  group.classList.remove('expanded');
+  if (!items.length) {
+    grid.innerHTML = `<div class="empty">${esc(d.pending ? T.home_rare_pending : T.home_rare_empty)}</div>`;
+  } else {
+    grid.innerHTML = items.slice(0, RARE_SHOWN).map(it => rareRow(it)).join('')
+      + (items.length > RARE_SHOWN
+        ? items.slice(RARE_SHOWN).map(it => rareRow(it, true)).join('')
+          + `<button type="button" class="more-btn">${esc((T.home_show_all || '▼ +{n}').replace('{n}', items.length - RARE_SHOWN))}</button>`
+        : '');
+  }
+  sec.hidden = false;
+  group.classList.add('in');   // .group 預設透明，平時靠 render() 個 observer 加 .in；自己加就唔使等 /api/today
   if (searchInput.value.trim()) applyFilter();
 }
 

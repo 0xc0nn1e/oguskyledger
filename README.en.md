@@ -65,6 +65,9 @@ Local ADS-B aircraft-pass recorder (receiver mode) + Django web stack.
 - Any aircraft the receiver can pick up is treated as "received at home"
 - Push rules (`/push-rules/`, editable after login): match by callsign / icao / registration / type / route / country prefix; a push fires when a match is enriched (once per aircraft per day, deduped); if the registration still cannot be found after about 3 minutes the push goes out with the hex instead, and a failed push is retried after roughly 1, 2, 5 and 10 minutes, then every 30 minutes (at most 8 attempts per aircraft per day). Default is HKE / Hong Kong Express (`HKE confirm: <flight no> | <reg> | <from>>HKG`)
 - **Helicopter-cluster incident alert**: when several helicopters cluster in a small area (usually meaning a nearby incident/disaster — news + police/fire helicopters gather) → a live warning banner + range circle + member highlight on `/map`, plus a push (you get it even without the map open). Thresholds (count / radius / cooldown) are tunable at `/admin/web/siteconfig/`, with `push_log`-based cooldown dedup; on/off lives in the `/push-rules/` "System alerts" section
+- **Emergency-squawk push**: when an aircraft shows 7500 / 7600 / 7700 in two consecutive rounds (about a minute), a push goes out even without the map open (the map still marks it as before). One push per aircraft and code every 6 hours; on/off is also in the `/push-rules/` "System alerts" section
+- **"First seen" push**: the first time a type, an airline code (first three letters of the callsign) or an airframe is received, one push per aircraft goes out, e.g. "★ 第一次見（新航空公司、新註冊號）· PEX32G | VQ-BXG | FA8X | Pelican Express | 百慕達". Each of the three has its own switch (`/push-rules/` "System alerts"): new type and new airline are on by default, new registration is off by default because several arrive every day. Records live in the `first_seen` table (history is loaded with `manage.py seed_first_seen`); a mistyped callsign (the airframe already belongs to another operator) does not count as a new airline
+- **Daily rare-visitor ranking**: the home page has a "today's rare visitors" list (`/api/rare`, any of the last 14 days). Rarity is scored from how many earlier days the airframe, its type, its airline and its registry country were seen — the fewer, the higher; a new type or a new airline always tops the list. Precomputed hourly by `refresh_stats_cache` (`tracking/services/rare_ranking.py`); web requests only read `data/rare-ranking.json`
 - **Feed watchdog**: checks `MAX(sightings_raw.seen_at)` every 15 minutes; if there's no update for over an hour, pushes an alert naming which of DB / tar1090 went down; the same job also watches passes falling behind, backups, the raw archive, the stats cache, disk space, the backfill job, site 500s / login lockouts and the gap-fill self-check (see `healthcheck_alert` below)
 - Writes to MySQL
 - Auto-runs via macOS launchd
@@ -140,7 +143,7 @@ done
 | `.ingest` | `manage.py ingest_pipeline`, 8-step sequential | StartInterval=60 |
 | `.backfill` | `manage.py browser_bulk_backfill` | StartInterval=180 |
 | `.healthcheck` | `manage.py healthcheck_alert` | StartInterval=900 |
-| `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots | StartInterval=3600 |
+| `.stats-cache` | precomputes persistent `/api/stats` + `/api/discover` snapshots and the daily rare-visitor ranking (`/api/rare`) | StartInterval=3600 |
 | `.maintenance` | `manage.py daily_maintenance`: log rotation + MySQL backup + VRS route / airline-name update | daily 04:30 |
 
 The sequence inside `ingest_pipeline`:
@@ -154,7 +157,7 @@ The sequence inside `ingest_pipeline`:
 7. `src/archive_raw.py` (fault-tolerant, continues on non-zero rc): archives each finished UTC day of `sightings_raw` to `data/raw-archive/sightings-YYYY-MM-DD.jsonl.gz` (at most 3 days per run)
 8. `src/prune_raw.py` (fault-tolerant, continues on non-zero rc): drops `sightings_raw` older than 30 days, but never a day that has not been archived
 
-After the 8 steps it also runs the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push), independently of the steps above.
+After the 8 steps it also runs three live alerts, all independent of the steps above: the emergency-squawk push (it looks at the raw rows just written, `tracking/services/squawk_alert.py`), the "first seen" push (`tracking/services/first_seen.py`) and the helicopter-cluster alert (`query_live` snapshot → detect → cooldown dedup → push).
 
 `browser_bulk_backfill.py` fills:
 - `registration`
@@ -170,17 +173,18 @@ Rules:
 ## Key management commands
 
 - `manage.py ingest`: fetches tar1090 `aircraft.json` into `sightings_raw`, and pushes to `push.connie.hk` when a callsign matches a broadcast rule (HKE/UO) and the registry already has the enriched registration. Checks before writing (`src/feed_filters.py`): if the `now` in `aircraft.json` is more than 120 seconds off the local clock (a frozen receiver JSON), nothing is written that round and it exits 1; aircraft with no message for over 60 seconds are skipped; altitude and speed outside a plausible range (speed > 800 kt) are stored as NULL, while `raw_json` keeps the original values
-- `manage.py ingest_pipeline`: the 8-step sequence (listed above) + the helicopter-cluster push
+- `manage.py ingest_pipeline`: the 8-step sequence (listed above) + the emergency-squawk / first-seen / helicopter-cluster pushes
 - `manage.py enrich_registry`: adds new aircraft to the registry; when VRS standing-data has the airframe its registration / type are filled at once, otherwise the country is guessed from the ICAO prefix
 - `manage.py backfill_reg_browser`: browser-based REG backfill (quick source)
 - `manage.py browser_bulk_backfill`: Playwright bulk backfill — sweeps ICAOs missing `registration / country / aircraft_type / operator` and writes them back; after filling, if it's HKE / Hong Kong Express and the callsign was broadcast, sends an `HKE confirm` push (once a day). A failing script exits non-zero (visible as the launchd last exit code)
 - `manage.py enrich_operator`: fills operator / operator_country by flight prefix, falling back to `callsign_operators`; never overwrites an operator that is already there
 - `manage.py build_passes`: aggregates passes on a 20-minute gap; also recovers per-pass FROM / TO from `callsign_routes` (VRS) and `aircraft_route_snapshots` (FR24)
 - `manage.py healthcheck_alert`: feed watchdog — alerts after over an hour with no update and names DB vs tar1090. It also watches, each with its own dedup: passes more than an hour behind raw, piled-up chromium processes, gunicorn worker timeouts, stale backups (`backup.dir` / `backup.external_marker`; a weekly reminder when neither is set), the raw archive more than a day behind, a stats cache older than 3 hours, disk space (the machine and inside the MySQL container), the backfill job not finishing a round in 30 minutes, new 500s or login lockouts in `data/django-app.log`, and repeated gap-fill self-check failures
-- `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run)
+- `manage.py refresh_stats_cache`: precomputes the persistent JSON snapshot for `/api/stats` and `/api/discover` and writes it atomically to `data/stats-cache.json` (the previous file survives a failed run), then computes the rare-visitor ranking for the last 14 days into `data/rare-ranking.json`. The two are independent — one failing does not block the other; `--only stats` / `--only rare` runs just one
 - `manage.py daily_maintenance`: renames any `*.log` / `*.err` in `data/` over 50 MB to `.1` and compresses it to `.1.gz` on the next run (3 generations each; gunicorn is told to reopen its access / error logs after the rename), then runs the MySQL backup (see "Backup" below), and finally refreshes `callsign_routes` and `callsign_operators` from VRS. `--only rotate` / `--only backup` / `--only vrs` runs just one of them
 - `manage.py import_vrs_routes`: sparse-clones / updates [VRS standing-data](https://github.com/vradarserver/standing-data) (CC0) into `data/vrs-standing-data/` and rebuilds `callsign_routes`: it keeps only routes passing within 400 km of the receiver, picks the leg nearest the receiver for multi-leg routes, and names airports as "City (IATA)" (city names follow the old FR24 data). The same run rebuilds `callsign_operators` (callsign designator → airline name; the naming rules are in `src/vrs_lookup.py`). `--backfill-passes` switches old passes to the VRS route where VRS has one (original values are written to `data/route-backfill-*.jsonl.gz` first), `--backfill-operators` fills old passes that have no airline name (original values go to `data/operator-backfill-*.jsonl.gz`), `--no-fetch` stays offline, `--dry-run` only counts
 - `manage.py normalise_countries`: rewrites the country names in `aircraft_registry_cache` and `aircraft_passes` to Chinese (table: `src/country_names.py`). Preview by default, `--apply` writes; the original values are written to `data/country-fix-*.jsonl.gz` first. Aircraft without a registration are never assigned a country from their ICAO block (they are mostly noise or mis-set transponders)
+- `manage.py seed_first_seen`: builds the `first_seen` table from `aircraft_passes` and the registry (the first sighting of every airframe, type and airline code; the "first seen" push uses it to know what is new). Preview only by default, `--apply` writes; safe to re-run, it only adds what is missing
 - `manage.py unlock_login`: clears the failed-login counters, unlocking at once
 
 Transitional: the management commands are all thin wrappers (`tracking/services/runner.py` → `subprocess.run`) running the old `src/*.py` logic. A second phase will gradually refactor that into `tracking/services/` + `enrichment/services/` as imports.
@@ -196,6 +200,7 @@ The old `src/*.py` stays in the working tree as a rollback safety net. After 14 
 - Old logs: `*.log.1` (just renamed) and `*.log.1.gz` … `*.log.3.gz` (compressed by `daily_maintenance`, `.1.gz` is the newest)
 - `data/.healthcheck_state.json`: the feed watchdog's dedup state (last_alert_at + last_alerted)
 - `data/stats-cache.json`: the hourly statistics snapshot behind `/api/stats` + `/api/discover` (written by `refresh_stats_cache`, read-only for web requests)
+- `data/rare-ranking.json`: the daily rare-visitor ranking for the last 14 days (written by `refresh_stats_cache`, read-only for `/api/rare`)
 - `data/login-throttle/`: failed-login counters (a file cache shared by the gunicorn workers)
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`: state for gap filling and for receiver-page lookups
 - MySQL: `127.0.0.1:3308` (`plane-history-mysql-1` from `compose.yaml`, data in the Docker volume `plane-history_mysql-data`), DB `plane_history` (connection info in `src/config.json`)
@@ -230,6 +235,7 @@ JSON API:
 - `/api/discover`: discovery curve, rare finds, altitude distribution and all-DB top 10 ICAO from the same hourly snapshot (the `/stats` page fetches this alongside `/api/stats`)
 - Both **only read** `data/stats-cache.json` — no slow SQL inside a request. If the snapshot is missing or its version doesn't match, they return 503 `stats_cache_unavailable`; on success they carry an `X-Stats-Cache-Generated-At` header (the frontend uses it to show the snapshot time)
 - The coverage map in `/api/stats` (`coverage`) is the public version (centre rounded to a 0.05° grid) for visitors who are not logged in; only a logged-in user gets the one computed from the receiver's real position
+- `/api/rare?day=YYYY-MM-DD`: the rare-visitor ranking for one JST day (top 20, with score, badges and how many earlier days each dimension was seen); it **only reads** `data/rare-ranking.json`. Returns 503 `rare_ranking_unavailable` when the snapshot is missing, 404 `out_of_range` (with `available_from` / `available_to`) for a day before the oldest ranked day or after today, and `pending: true` for a day inside the range that has not been computed yet. On success it carries an `X-Rare-Ranking-Generated-At` header
 - `/api/live`: tar1090 live aircraft (for the map, with registry enrichment, 1-second TTL cache)
 - `/api/aircraft?icao=`: single-aircraft history (registry + passes aggregate, incl. per-pass FROM / TO)
 - `/api/aircraft/track?icao=&from=&to=`: a single pass's sightings_raw track (for the alt + gs profile chart). `from` / `to` are required, must carry a time zone and may span at most 12 hours; without a login it is rate-limited per visitor IP (60 per minute, 2000 per day)

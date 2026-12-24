@@ -18,7 +18,8 @@ class DayParamTests(SimpleTestCase):
 
     def test_壞日子回_400_唔會掂_DB(self):
         factory = RequestFactory()
-        for view, path in ((views.today, '/api/today'), (views.summary, '/api/summary')):
+        for view, path in ((views.today, '/api/today'), (views.summary, '/api/summary'),
+                           (views.rare, '/api/rare')):
             # 0001-01-01 係真日子，但 JST 00:00 轉做 UTC 會跌出 datetime 範圍（以前係 500）
             for bad in ('abc', '2026-13-01', '2026-02-30', '20261212', '2026-W50-6', '2026-12-1',
                         '2026-12-12\n', '２０２６-１２-１２', "2026-12-12' OR 1=1 --", '0001-01-01'):
@@ -172,3 +173,29 @@ class StatsCoverageTests(SimpleTestCase):
         self.assertEqual(owner.data['coverage'], {'approx': False, 'max': 301.4})
         self.assertEqual(owner.data['hourly'], [1, 2])
         self.assertEqual(owner['Cache-Control'], 'private, no-store')
+
+
+class RareApiTests(SimpleTestCase):
+    """`/api/rare`：只讀預先計好嘅稀客排行快照。"""
+
+    def _get(self, **patch):
+        with mock.patch.object(views.rare_ranking, 'get_day', **patch) as get_day:
+            response = views.rare(RequestFactory().get('/api/rare', {'day': '2026-12-22'}))
+        return response, get_day
+
+    def test_正常回當日嘅榜同生成時間(self):
+        payload = {'day': '2026-12-22', 'generated_at': '2026-12-24T05:00:00+00:00', 'pending': False,
+                   'items': [{'icao': '500416', 'rank': 1}]}
+        response, get_day = self._get(return_value=payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(response['X-Rare-Ranking-Generated-At'], '2026-12-24T05:00:00+00:00')
+        get_day.assert_called_once_with('2026-12-22')
+
+    def test_快照未準備好回_503_日子超出範圍回_404(self):
+        response, _ = self._get(side_effect=views.rare_ranking.SnapshotUnavailable('未生成'))
+        self.assertEqual((response.status_code, response.data), (503, {'error': 'rare_ranking_unavailable'}))
+        response, _ = self._get(side_effect=views.rare_ranking.RareDayOutOfRange('2026-12-11', '2026-12-24'))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data, {'error': 'out_of_range', 'available_from': '2026-12-11',
+                                         'available_to': '2026-12-24'})

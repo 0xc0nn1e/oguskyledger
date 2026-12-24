@@ -141,6 +141,26 @@
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 
+/* 每日稀客排行 — 8 column：# / REG / TYPE / OPERATOR / COUNTRY / WHY / SEEN / LAST */
+.rare-visitors { margin-bottom:22px; }
+.rare-visitors .flight-cols,
+.rare-visitors .flight {
+  grid-template-columns:28px 80px 56px 1.2fr 1fr 2fr 64px 56px;
+}
+.rare-visitors .rank { color:var(--amber); font-weight:500; }
+.rare-visitors .flight .op-name,
+.rare-visitors .flight .country {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.rare-visitors .flight .op-name { color:var(--amber); font-size:10px; letter-spacing:0.5px; }
+.rare-visitors .flight .country, .rare-visitors .flight .seen { color:var(--muted); font-size:10px; }
+.rare-visitors .why { display:flex; gap:4px; flex-wrap:wrap; }
+.rare-badge {
+  font-size:9px; letter-spacing:0.5px; padding:1px 6px; border-radius:3px;
+  border:0.5px solid rgba(245,217,111,0.45); color:var(--amber); white-space:nowrap;
+}
+.rare-badge.new { border-color:var(--coral); color:var(--coral); }
+
 /* 4 stat tiles */
 .stats { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-bottom:22px; }
 .stat {
@@ -257,6 +277,17 @@ section.groups { display:grid; grid-template-columns:1fr 1fr; gap:14px; align-it
   .recent-contacts .flight { grid-template-columns:55px 1fr 65px 55px; gap:6px; }
   .recent-contacts .flight-cols div:nth-child(n+5),
   .recent-contacts .flight > div:nth-child(n+5) { display:none; }
+  .rare-visitors .group-hdr { flex-direction:column; align-items:flex-start; gap:4px; }
+  .rare-visitors .group-body { padding:0 10px 4px; }
+  .rare-visitors .flight-cols,
+  .rare-visitors .flight { grid-template-columns:22px 72px 48px 1fr; gap:6px; }
+  .rare-visitors .flight { padding-left:6px; margin-left:-8px; }
+  .rare-visitors .flight-cols > div:nth-child(4),
+  .rare-visitors .flight-cols > div:nth-child(5),
+  .rare-visitors .flight-cols > div:nth-child(n+7),
+  .rare-visitors .flight > div:nth-child(4),
+  .rare-visitors .flight > div:nth-child(5),
+  .rare-visitors .flight > div:nth-child(n+7) { display:none; }
   section.groups .group-body { padding:0 10px 4px; }
   section.groups .flight-cols,
   section.groups .flight { grid-template-columns:55px 1fr 65px 70px; gap:6px; }

@@ -1,4 +1,4 @@
-"""Tracking admin — sightings / passes / route snapshots 全部 read-only。
+"""Tracking admin — sightings / passes / route snapshots / first seen 全部 read-only。
 
 Sighting / Pass / RouteSnapshot 喺 admin 唔可以 add / delete / edit；
 咁就算 sleep 緊撳錯掣都唔會 corrupt ingest pipeline 嘅資料。
@@ -6,7 +6,7 @@ Sighting / Pass / RouteSnapshot 喺 admin 唔可以 add / delete / edit；
 
 from django.contrib import admin
 
-from .models import Pass, RouteSnapshot, Sighting
+from .models import FirstSeen, Pass, RouteSnapshot, Sighting
 
 
 class _ReadOnlyAdminMixin:
@@ -46,4 +46,13 @@ class RouteSnapshotAdmin(_ReadOnlyAdminMixin, admin.ModelAdmin):
     list_display = ('snapshot_id', 'icao', 'flight', 'from_airport', 'to_airport', 'observed_at')
     search_fields = ('icao', 'flight', 'from_airport', 'to_airport')
     ordering = ('-observed_at',)
+    list_per_page = 50
+
+
+@admin.register(FirstSeen)
+class FirstSeenAdmin(_ReadOnlyAdminMixin, admin.ModelAdmin):
+    list_display = ('seen_at', 'kind', 'value', 'icao', 'flight', 'status')
+    list_filter = ('kind', 'status')
+    search_fields = ('value', 'icao', 'flight')
+    ordering = ('-seen_at',)
     list_per_page = 50

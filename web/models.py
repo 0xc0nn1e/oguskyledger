@@ -19,6 +19,16 @@ class SiteConfig(models.Model):
     heli_cluster_cooldown_min = models.PositiveIntegerField(
         default=30, help_text='同一 cluster 幾多分鐘內唔再 push（dedup，防 spam）')
 
+    # 緊急 squawk（7500 / 7600 / 7700）push；規則睇 tracking/services/squawk_alert.py
+    squawk_alert_enabled = models.BooleanField(
+        default=True, help_text='開唔開緊急 squawk（7500 / 7600 / 7700）push')
+
+    # 「第一次見」push；規則睇 tracking/services/first_seen.py。新註冊號平均每日幾架，所以預設關
+    first_seen_type_enabled = models.BooleanField(default=True, help_text='第一次見到嘅機型就 push')
+    first_seen_airline_enabled = models.BooleanField(default=True, help_text='第一次見到嘅航空公司代號就 push')
+    first_seen_airframe_enabled = models.BooleanField(
+        default=False, help_text='每架第一次見嘅機都 push（平均每日幾架）')
+
     class Meta:
         verbose_name = '網站設定'
         verbose_name_plural = '網站設定'

@@ -150,6 +150,24 @@
         <span class="sys-name">🚁 {{ T.push_heli_label|default:"Helicopter cluster (possible incident)" }}</span>
       </label>
       <p class="sys-desc">{{ T.push_heli_desc|default:"Push when several helicopters cluster nearby." }}</p>
+      <label class="sys-toggle">
+        <input type="checkbox" name="squawk_alert_enabled"{% if squawk_alert_enabled %} checked{% endif %}>
+        <span class="sys-name">⚠ {{ T.push_squawk_label|default:"Emergency squawk (7500 / 7600 / 7700)" }}</span>
+      </label>
+      <p class="sys-desc">{{ T.push_squawk_desc|default:"Push when an aircraft keeps an emergency squawk for two rounds." }}</p>
+      <label class="sys-toggle">
+        <input type="checkbox" name="first_seen_type_enabled"{% if first_seen_type_enabled %} checked{% endif %}>
+        <span class="sys-name">★ {{ T.push_first_type_label|default:"First seen: new aircraft type" }}</span>
+      </label>
+      <label class="sys-toggle">
+        <input type="checkbox" name="first_seen_airline_enabled"{% if first_seen_airline_enabled %} checked{% endif %}>
+        <span class="sys-name">★ {{ T.push_first_airline_label|default:"First seen: new airline" }}</span>
+      </label>
+      <label class="sys-toggle">
+        <input type="checkbox" name="first_seen_airframe_enabled"{% if first_seen_airframe_enabled %} checked{% endif %}>
+        <span class="sys-name">★ {{ T.push_first_airframe_label|default:"First seen: new registration" }}</span>
+      </label>
+      <p class="sys-desc">{{ T.push_first_desc|default:"Push the first time a type, airline code or airframe is seen." }}</p>
       <button type="submit" class="primary">{{ T.push_save|default:"Save" }}</button>
     </form>
   </div>

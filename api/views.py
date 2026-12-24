@@ -23,7 +23,7 @@ from rest_framework.throttling import AnonRateThrottle
 
 from notifications.models import PushRule
 from src.jst_dates import jst_day_utc_bounds
-from tracking.services import queries
+from tracking.services import queries, rare_ranking
 from tracking.services.stats_cache import (
     StatsCacheUnavailable,
     get_exact_coverage,
@@ -129,6 +129,24 @@ def stats(request):
 def discover(request):
     """/api/discover：只讀每小時預先計算嘅持久 cache。"""
     return _stats_cache_response('discover')
+
+
+@api_view(['GET'])
+def rare(request):
+    """/api/rare?day=<JST 日>：每日稀客排行，只讀每小時預先計好嘅快照。"""
+    day = _day_param(request)
+    if day is None:
+        return Response({'error': 'bad_day'}, status=400)
+    try:
+        payload = rare_ranking.get_day(day)
+    except rare_ranking.SnapshotUnavailable:
+        return Response({'error': 'rare_ranking_unavailable'}, status=503)
+    except rare_ranking.RareDayOutOfRange as e:
+        return Response({'error': 'out_of_range', 'available_from': e.available_from,
+                         'available_to': e.available_to}, status=404)
+    response = Response(payload)
+    response['X-Rare-Ranking-Generated-At'] = payload['generated_at']
+    return response
 
 
 def _stats_cache_response(section):

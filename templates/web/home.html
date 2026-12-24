@@ -63,6 +63,24 @@
     <div class="stat"><div class="lbl">ROUTES</div><div class="val" id="s-routes">—</div></div>
   </section>
 
+  <section class="rare-visitors" id="rare-section" hidden>
+    <div class="group">
+      <div class="group-hdr">
+        <div class="left">
+          <span class="op"><span class="diamond">◆</span><span id="rare-title"></span></span>
+        </div>
+        <div class="meta"><span id="rare-meta">—</span></div>
+      </div>
+      <div class="group-body">
+        <div class="flight-cols">
+          <div>#</div><div>REG</div><div>TYPE</div><div>OPERATOR</div><div>COUNTRY</div>
+          <div>WHY</div><div>SEEN</div><div>LAST</div>
+        </div>
+        <div id="rare-grid"></div>
+      </div>
+    </div>
+  </section>
+
   <section class="groups" id="groups">
     <div class="loading" id="groups-loading"></div>
   </section>
@@ -81,6 +99,7 @@
   setTxt('home-subtitle', 'home_subtitle');
   setTxt('groups-loading', 'loading');
   setAttr('search', 'placeholder', 'search_placeholder');
+  setAttr('rare-title', 'title', 'home_rare_tip');
 </script>
 <script type="module" src="{% static 'js/home.js' %}"></script>
 {% endblock %}

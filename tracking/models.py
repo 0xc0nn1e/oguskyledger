@@ -131,3 +131,38 @@ class CallsignOperator(models.Model):
 
     def __str__(self):
         return f'{self.designator} {self.name}'
+
+
+class FirstSeen(models.Model):
+    """`first_seen`：每架機／每款機型／每個航空公司代號第一次出現嘅記錄。
+
+    「第一次見」push 靠佢知道乜嘢係新（`tracking/services/first_seen.py`），每個（kind, value）一行。
+    舊資料由 `manage.py seed_first_seen` 起好（status = history）。
+    """
+
+    AIRFRAME = 'airframe'   # value = ICAO hex（一架機／一個註冊號）
+    TYPE = 'type'           # value = ICAO 機型碼
+    AIRLINE = 'airline'     # value = callsign 頭三個字母（ICAO 航空公司代號）
+    KINDS = [(AIRFRAME, '機身'), (TYPE, '機型'), (AIRLINE, '航空公司')]
+
+    HISTORY = 'history'     # 舊資料，或者事後先認到：冇 push
+    PUSHED = 'pushed'
+    SKIPPED = 'skipped'     # 即時認到，但嗰類 push 關咗
+    FAILED = 'failed'       # push 試過幾次都送唔到
+    STATUSES = [(HISTORY, '歷史'), (PUSHED, '已 push'), (SKIPPED, '冇 push'), (FAILED, 'push 失敗')]
+
+    kind = models.CharField(max_length=16, choices=KINDS)
+    value = models.CharField(max_length=64)
+    icao = models.CharField(max_length=16)                        # 邊架機帶嚟
+    flight = models.CharField(max_length=32, blank=True, null=True)
+    seen_at = models.DateTimeField(db_index=True)                 # 第一次見嘅時間（UTC）
+    status = models.CharField(max_length=16, choices=STATUSES, default=HISTORY)
+
+    class Meta:
+        db_table = 'first_seen'
+        constraints = [
+            models.UniqueConstraint(fields=['kind', 'value'], name='uniq_first_seen_kind_value'),
+        ]
+
+    def __str__(self):
+        return f'{self.kind} {self.value} @{self.seen_at:%Y-%m-%d}'

@@ -182,6 +182,11 @@ class WatchlistView(LoginRequiredMixin, PlaneHistoryBaseMixin, TemplateView):
         return redirect('watchlist')
 
 
+# /push-rules/ 「系統提示」嗰幾個開關（SiteConfig 欄名 = checkbox 名）
+SYSTEM_ALERT_FIELDS = ('heli_cluster_enabled', 'squawk_alert_enabled', 'first_seen_type_enabled',
+                       'first_seen_airline_enabled', 'first_seen_airframe_enabled')
+
+
 class PushRulesView(LoginRequiredMixin, PlaneHistoryBaseMixin, TemplateView):
     """Push 規則設定 — login 後先入到（LoginRequiredMixin 未登入彈去 /accounts/login/）。
 
@@ -195,7 +200,9 @@ class PushRulesView(LoginRequiredMixin, PlaneHistoryBaseMixin, TemplateView):
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         ctx['rules'] = list(PushRule.objects.order_by('id'))
-        ctx['heli_cluster_enabled'] = SiteConfig.load().heli_cluster_enabled  # 系統 alert on/off（直升機群集）
+        cfg = SiteConfig.load()   # 系統 alert on/off
+        for name in SYSTEM_ALERT_FIELDS:
+            ctx[name] = getattr(cfg, name)
         ctx['T'] = STRINGS[self.get_lang()]
         return ctx
 
@@ -222,9 +229,10 @@ class PushRulesView(LoginRequiredMixin, PlaneHistoryBaseMixin, TemplateView):
                     rule.enabled = want
                     rule.save(update_fields=['enabled'])
         elif action == 'system':
-            # 系統 alert on/off（直升機群集 push）——source of truth 仍係 SiteConfig，
+            # 系統 alert on/off——source of truth 仍係 SiteConfig，
             # 門檻（架數 / 範圍 / 冷卻）喺 /admin/web/siteconfig/ 調，呢度淨係 on/off。
             cfg = SiteConfig.load()
-            cfg.heli_cluster_enabled = bool(request.POST.get('heli_cluster_enabled'))
+            for name in SYSTEM_ALERT_FIELDS:
+                setattr(cfg, name, bool(request.POST.get(name)))
             cfg.save()
         return redirect('push-rules')

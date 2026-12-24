@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -43,11 +44,13 @@ class PassPipelineTests(SimpleTestCase):
         with mock.patch.object(ingest_pipeline, 'PIPELINE', steps), \
              mock.patch.object(ingest_pipeline, 'run_script', return_value=mock.Mock(returncode=1)) as run, \
              mock.patch.object(command, '_heli_cluster_push') as cluster, \
+             mock.patch.object(command, '_emergency_squawk_push') as squawk, \
              mock.patch.object(command.stderr, 'write'):
             with self.assertRaises(CommandError):
                 command.handle()
         run.assert_called_once_with('build_passes.py', None, timeout=120)
         cluster.assert_called_once()
+        squawk.assert_called_once()
 
     def test_接收正常仍然可以見到_pass_落後(self):
         from datetime import datetime, timedelta, timezone
@@ -2059,3 +2062,749 @@ class SqlSyntaxTests(SimpleTestCase):
                 if path.name != 'tests.py' and pattern.search(path.read_text(encoding='utf-8')):
                     bad.append(str(path.relative_to(root)))
         self.assertEqual(bad, [])
+
+
+class SquawkAlertTests(SimpleTestCase):
+    """緊急 squawk push 嘅判斷（tracking/services/squawk_alert.py）。"""
+
+    NOW = datetime(2026, 12, 24, 6, 0, 30, tzinfo=timezone.utc)
+
+    def _row(self, icao, seconds_ago, squawk, flight='TREK994', alt=5700):
+        seen = (self.NOW - timedelta(seconds=seconds_ago)).isoformat()
+        raw = json.dumps({'hex': icao, 'squawk': squawk, 'flight': flight}, ensure_ascii=False)
+        return (icao, flight, seen, alt, raw)
+
+    def _pick(self, *rows):
+        from tracking.services import squawk_alert
+        return squawk_alert.pick_alerts(list(rows), self.NOW)
+
+    def test_淨係認三個緊急_code(self):
+        from tracking.services.squawk_alert import emergency_code
+        for code in ('7500', '7600', '7700'):
+            self.assertEqual(emergency_code(json.dumps({'squawk': code})), code)
+            self.assertEqual(emergency_code({'squawk': code}), code)
+        for raw in ('{"squawk": "2432"}', '{"squawk": "7000"}', '{"emergency": "general"}',
+                    '{"flight": "7700"}', '壞 JSON', '[]', None, {'squawk': None}):
+            self.assertIsNone(emergency_code(raw), raw)
+
+    def test_連續兩輪同一個_code_先通知(self):
+        alerts = self._pick(self._row('ae5c54', 5, '7600'), self._row('ae5c54', 66, '7600'))
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]['icao'], alerts[0]['code'], alerts[0]['flight'], alerts[0]['alt_baro']),
+                         ('ae5c54', '7600', 'TREK994', 5700))
+        # 單獨一行（可能係解碼錯）唔通知
+        self.assertEqual(self._pick(self._row('ae5c54', 5, '7600')), [])
+
+    def test_最新一行唔係今輪就唔通知(self):
+        # 架機走咗，或者今輪 ingest 失敗：舊嗰兩行唔好再推
+        self.assertEqual(self._pick(self._row('ae5c54', 80, '7600'), self._row('ae5c54', 140, '7600')), [])
+
+    def test_code_變咗或者解除咗要重新數(self):
+        self.assertEqual(self._pick(self._row('ae5c54', 5, '7700'), self._row('ae5c54', 66, '7600'),
+                                    self._row('ae5c54', 126, '7600')), [])
+        self.assertEqual(self._pick(self._row('ae5c54', 5, '2432'), self._row('ae5c54', 66, '7700'),
+                                    self._row('ae5c54', 126, '7700')), [])
+
+    def test_callsign_用最近有嘅嗰行_冇就_None(self):
+        alerts = self._pick(self._row('ae5c54', 5, '7600', flight=None),
+                            self._row('ae5c54', 66, '7600', flight='TREK994 '))
+        self.assertEqual(alerts[0]['flight'], 'TREK994')
+        alerts = self._pick(self._row('ae5c54', 5, '7600', flight=None),
+                            self._row('ae5c54', 66, '7600', flight=None))
+        self.assertIsNone(alerts[0]['flight'])
+
+    def test_一輪有上限而且唔理壞時間(self):
+        from tracking.services import squawk_alert
+        rows = []
+        for n in range(squawk_alert.MAX_PER_RUN + 2):
+            rows += [self._row(f'84000{n}', 5, '7700'), self._row(f'84000{n}', 66, '7700')]
+        rows.append(('840099', 'X', '唔係時間', None, '{"squawk": "7700"}'))
+        alerts = squawk_alert.pick_alerts(rows, self.NOW)
+        self.assertEqual([a['icao'] for a in alerts], ['840000', '840001', '840002'])
+
+    def test_訊息格式(self):
+        from tracking.services.squawk_alert import message
+        alert = {'icao': 'ae5c54', 'flight': 'TREK994', 'code': '7600', 'alt_baro': 5700.0}
+        self.assertEqual(message(alert, None, 'C30J', None),
+                         '⚠ SQUAWK 7600 通訊失效 · TREK994 | AE5C54 | C30J | 5,700 ft')
+        self.assertEqual(
+            message({'icao': '8467a2', 'flight': 'JAL123', 'code': '7700', 'alt_baro': 'ground'},
+                    'JA123A', 'B738', 'Tokyo (HND)>Fukuoka (FUK)'),
+            '⚠ SQUAWK 7700 緊急情況 · JAL123 | JA123A | B738 | Tokyo (HND)>Fukuoka (FUK)')
+        # 冇 callsign、冇登記：hex 只出一次
+        self.assertEqual(message({'icao': 'ae5c54', 'flight': None, 'code': '7500', 'alt_baro': None}),
+                         '⚠ SQUAWK 7500 劫機 · AE5C54')
+
+    def test_查詢界線帶微秒_只粗篩三個_code(self):
+        from tracking.services import squawk_alert
+        now = datetime(2026, 12, 24, 6, 0, 0, tzinfo=timezone.utc)   # 微秒啱啱係 0
+        with mock.patch.object(squawk_alert, 'connection') as db:
+            cur = db.cursor.return_value.__enter__.return_value
+            cur.fetchall.return_value = []
+            self.assertEqual(squawk_alert.recent_rows(now), [])
+        sql, params = cur.execute.call_args[0]
+        self.assertEqual(params[0], '2026-12-24T05:56:40.000000+00:00')
+        self.assertEqual(params[1:], ['%"7500"%', '%"7600"%', '%"7700"%'])
+        self.assertEqual(sql.count('raw_json LIKE %s'), 3)
+
+
+class SquawkPushCommandTests(SimpleTestCase):
+    """ingest_pipeline 嘅緊急 squawk push 接線：開關、dedup、寫 push_log、出錯唔拖冧 pipeline。"""
+
+    ALERT = {'icao': 'ae5c54', 'flight': 'TREK994', 'code': '7600', 'alt_baro': 5700,
+             'seen_at': '2026-12-24T06:00:25+00:00'}
+
+    def _run(self, *, enabled=True, alerts=None, last_ok=None, last_failed=None, status=200, secret='s3'):
+        from tracking.management.commands import ingest_pipeline
+        from tracking.services import squawk_alert
+
+        command = ingest_pipeline.Command()
+        notifier = mock.Mock()
+        notifier.send_push.return_value = status
+        plane_history = {**settings.PLANE_HISTORY, 'push': {'secret': secret}}
+        with override_settings(PLANE_HISTORY=plane_history), \
+             mock.patch('web.models.SiteConfig.load',
+                        return_value=mock.Mock(squawk_alert_enabled=enabled)), \
+             mock.patch.object(squawk_alert, 'recent_rows', return_value=[]) as recent, \
+             mock.patch.object(squawk_alert, 'pick_alerts',
+                               return_value=[self.ALERT] if alerts is None else alerts), \
+             mock.patch.object(squawk_alert, 'aircraft_details', return_value=(None, 'C30J', None)), \
+             mock.patch.object(ingest_pipeline, 'connection') as db, \
+             mock.patch.dict(sys.modules, {'notifier': notifier}), \
+             mock.patch.object(command.stdout, 'write'), \
+             mock.patch.object(command.stderr, 'write') as err:
+            cur = db.cursor.return_value.__enter__.return_value
+            # 每架機先查兩次 push_log：ok = 1，然後 ok = 0
+            cur.fetchone.side_effect = [(last_ok,) if last_ok else None,
+                                        (last_failed,) if last_failed else None]
+            command._emergency_squawk_push()
+        return notifier.send_push, cur, recent, err
+
+    def test_送到就寫_push_log(self):
+        send, cur, _, err = self._run()
+        send.assert_called_once()
+        self.assertEqual(send.call_args[0], ('s3', '⚠ SQUAWK 7600 通訊失效 · TREK994 | AE5C54 | C30J | 5,700 ft'))
+        insert_sql, params = cur.execute.call_args[0]
+        self.assertIn('INSERT INTO push_log', insert_sql)
+        self.assertEqual(params[1:], ['ae5c54', 'TREK994', None, 'SQUAWK-7600', None, 200, 1])
+        # dedup 查詢係按 label + icao
+        self.assertEqual(cur.execute.call_args_list[0][0][1], ['SQUAWK-7600', 'ae5c54', 1])
+        err.assert_not_called()
+
+    def test_送唔到記低失敗(self):
+        _, cur, _, _ = self._run(status=None)
+        self.assertEqual(cur.execute.call_args[0][1][-2:], [None, 0])
+
+    def test_cooldown_內唔再送(self):
+        recent_ok = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+        send, _, _, _ = self._run(last_ok=recent_ok)
+        send.assert_not_called()
+        # 啱啱送唔到：隔幾分鐘先再試
+        just_failed = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        send, _, _, _ = self._run(last_failed=just_failed)
+        send.assert_not_called()
+        # 6 個鐘之前送過：可以再送
+        old_ok = (datetime.now(timezone.utc) - timedelta(minutes=361)).isoformat()
+        send, _, _, _ = self._run(last_ok=old_ok)
+        send.assert_called_once()
+
+    def test_關咗或者冇_secret_就唔查唔送(self):
+        send, _, recent, _ = self._run(enabled=False)
+        recent.assert_not_called()
+        send.assert_not_called()
+        send, _, recent, _ = self._run(secret='')
+        recent.assert_not_called()
+        send.assert_not_called()
+
+    def test_冇緊急機就唔送(self):
+        send, cur, _, _ = self._run(alerts=[])
+        send.assert_not_called()
+        cur.execute.assert_not_called()
+
+    def test_出錯只係出_warning(self):
+        from tracking.management.commands import ingest_pipeline
+        command = ingest_pipeline.Command()
+        with mock.patch('web.models.SiteConfig.load', side_effect=RuntimeError('DB 死咗')), \
+             mock.patch.object(command.stderr, 'write') as err:
+            command._emergency_squawk_push()   # 唔可以 raise
+        self.assertIn('emergency_squawk_push', err.call_args[0][0])
+
+
+class FirstSeenPureTests(SimpleTestCase):
+    """「第一次見」嘅純函數（tracking/services/first_seen.py）。"""
+
+    NOW = datetime(2026, 12, 24, 6, 0, 30, tzinfo=timezone.utc)
+
+    def _ago(self, seconds):
+        return (self.NOW - timedelta(seconds=seconds)).isoformat()
+
+    def test_summarise_數行_攞最近嘅_callsign_同代號(self):
+        from tracking.services import first_seen
+        seen = first_seen.summarise([
+            ('4243bc', None, 'A2', self._ago(130)),
+            ('4243bc', 'PEX32G  ', 'A2', self._ago(70)),
+            ('4243bc', 'PEX32G  ', 'A2', self._ago(10)),
+            ('840d25', 'JA03MP', 'A7', self._ago(10)),
+            ('bad', 'X', None, '唔係時間'),
+        ])
+        s = seen['4243bc']
+        self.assertEqual((s.rows, s.flight, s.category, dict(s.designators)), (3, 'PEX32G', 'A2', {'PEX': 2}))
+        self.assertEqual((s.first, s.last), (self.NOW - timedelta(seconds=130), self.NOW - timedelta(seconds=10)))
+        # 登記號碼式 callsign 唔係航空公司代號
+        self.assertEqual(dict(seen['840d25'].designators), {})
+        self.assertNotIn('bad', seen)
+
+    def test_最新一行冇_callsign_就用返之前嗰個(self):
+        from tracking.services import first_seen
+        seen = first_seen.summarise([('a', 'ANA12', None, self._ago(70)), ('a', None, None, self._ago(10))])
+        self.assertEqual(seen['a'].flight, 'ANA12')
+
+    def test_訊息格式(self):
+        from tracking.services.first_seen import AIRFRAME, AIRLINE, TYPE, message
+        self.assertEqual(
+            message([AIRFRAME, AIRLINE, TYPE], '4243bc', 'PEX32G', 'VQ-BXG', 'FA8X', 'Pelican Express', '百慕達'),
+            '★ 第一次見（新機型、新航空公司、新註冊號）· PEX32G | VQ-BXG | FA8X | Pelican Express | 百慕達\n'
+            'https://www.flightradar24.com/data/aircraft/vq-bxg')
+        # 私人機用登記號碼做 callsign：唔寫兩次；國家未知唔寫
+        self.assertEqual(message([AIRFRAME], 'a0b1c2', 'N8383A', 'N8383A', 'GLF6', None, '未知').split('\n')[0],
+                         '★ 第一次見（新註冊號）· N8383A | GLF6')
+        self.assertEqual(message([AIRFRAME], '840d25', 'JA03MP', 'JA-03MP').split('\n')[0],
+                         '★ 第一次見（新註冊號）· JA03MP')
+        # 冇 callsign 用 hex；冇登記就冇 link
+        self.assertEqual(message([AIRLINE], 'ae5c54', None), '★ 第一次見（新航空公司）· AE5C54')
+        self.assertEqual(message([AIRLINE], 'ae5c54', 'ORF4', None, None, 'Oman Royal Flight'),
+                         '★ 第一次見（新航空公司）· ORF4 | AE5C54 | Oman Royal Flight')
+
+    def test_公司名比較唔理標點同長短寫法(self):
+        from tracking.services.first_seen import same_company
+        self.assertTrue(same_company('Star Flyer', 'Starflyer'))
+        self.assertTrue(same_company('Air Astana JSC', 'Air Astana'))
+        self.assertFalse(same_company('Air Do', 'As, Opened Joint Stock Company'))
+        self.assertFalse(same_company('Kalitta Air', 'Crown Air Systems'))
+        self.assertFalse(same_company('', 'Air Do'))
+
+    def test_以前見過嘅界線按_JST_日(self):
+        from tracking.services.first_seen import day_start, history_cutoff_day
+        # 15:00:30 JST 減 6 個鐘仲係同一日
+        self.assertEqual(history_cutoff_day(self.NOW), '2026-12-24')
+        # 00:02 JST：6 個鐘前係尋日，所以尋日 23:58 先見到嘅機仲算新
+        self.assertEqual(history_cutoff_day(datetime(2026, 12, 23, 15, 2, tzinfo=timezone.utc)), '2026-12-23')
+        self.assertEqual(day_start('2026-12-24').isoformat(), '2026-12-24T00:00:00+09:00')
+
+    def test_每款機型攞最早嗰架(self):
+        from tracking.services.first_seen import earliest_by_type
+        early, late = self.NOW - timedelta(days=30), self.NOW
+        first = {'a': (late, 'ANA1'), 'b': (early, None), 'c': (late, None)}
+        out = earliest_by_type(first, [('a', 'b738'), ('b', 'B738 '), ('c', '-'), ('zz', 'A320'), ('c', None)])
+        self.assertEqual(out, {'B738': ('b', early, None)})
+
+
+class FirstSeenRunTests(SimpleTestCase):
+    """first_seen.run()：DB 嗰啲 helper 全部 patch 走，淨係驗判斷。"""
+
+    NOW = datetime(2026, 12, 24, 6, 0, 30, tzinfo=timezone.utc)
+    ALL_ON = {'type': True, 'airline': True, 'airframe': True}
+    DEFAULT = {'type': True, 'airline': True, 'airframe': False}
+
+    def _rows(self, icao, flight=None, category='A3', ages=(200, 130, 70, 10)):
+        return [(icao, flight, category, (self.NOW - timedelta(seconds=a)).isoformat()) for a in ages]
+
+    def _run(self, rows, *, toggles=None, known=(), registry=None, first_days=None, operators=None,
+             type_owner=None, designator_day=None, learning=False, failures=(), status=200, send=True):
+        from tracking.services import first_seen
+        known = set(known)
+        recorded, sent, logged = [], [], []
+
+        def fake_record(kind, value, icao, flight, seen_at, state):
+            recorded.append((kind, value, icao, state))
+            known.add((kind, value))
+            return True
+
+        def fake_send(msg):
+            sent.append(msg)
+            return status
+
+        patches = {
+            'recent_rows': lambda now: rows,
+            'known_values': lambda kind, values: {v for v in values if (kind, v) in known},
+            'registry_rows': lambda icaos: {i: (registry or {}).get(i) for i in icaos if i in (registry or {})},
+            'first_pass_days': lambda icaos: {i: d for i, d in (first_days or {}).items() if i in icaos},
+            'earlier_type_owner': lambda aircraft_type, icao, cutoff: type_owner,
+            'designator_first_day': lambda code: designator_day,
+            'operator_entries': lambda codes: {c: v for c, v in (operators or {}).items() if c in codes},
+            'in_learning_period': lambda now: learning,
+            'recent_failures': lambda icao, now: list(failures),
+            'log_push': lambda now, icao, flight, registration, route, http, ok: logged.append((icao, http, ok)),
+            'record': fake_record,
+            'callsign_route': lambda flight: None,
+        }
+        with contextlib.ExitStack() as stack:
+            for name, fake in patches.items():
+                stack.enter_context(mock.patch.object(first_seen, name, fake))
+            results = first_seen.run(self.NOW, toggles or self.ALL_ON, fake_send if send else None)
+        return results, recorded, sent, logged
+
+    REG = {'registration': 'VQ-BXG', 'aircraft_type': 'FA8X', 'operator': '', 'country': '百慕達'}
+
+    def test_全部識就乜都唔做(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc', 'ANA12'), known={('airframe', '4243bc'), ('airline', 'ANA')})
+        self.assertEqual((results, recorded, sent), ([], [], []))
+
+    def test_得一行同非_ICAO_地址唔理(self):
+        rows = self._rows('4243bc', ages=(10,)) + self._rows('~12345')
+        results, recorded, sent, _ = self._run(rows, registry={'4243bc': self.REG, '~12345': self.REG})
+        self.assertEqual((results, recorded, sent), ([], [], []))
+
+    def test_新機身有登記就推_表記低已推(self):
+        results, recorded, sent, logged = self._run(
+            self._rows('4243bc'), known={('type', 'FA8X')}, registry={'4243bc': self.REG})
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith('★ 第一次見（新註冊號）· 4243BC | VQ-BXG | FA8X | 百慕達'))
+        self.assertEqual(recorded, [('airframe', '4243bc', '4243bc', 'pushed')])
+        self.assertEqual(logged, [('4243bc', 200, True)])
+        self.assertEqual(results, [('4243bc', ['airframe'], 'status=200')])
+
+    def test_新註冊號開關關咗只記低唔推(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc'), toggles=self.DEFAULT, known={('type', 'FA8X')}, registry={'4243bc': self.REG})
+        self.assertEqual(sent, [])
+        self.assertEqual(recorded, [('airframe', '4243bc', '4243bc', 'skipped')])
+        self.assertEqual(results, [('4243bc', ['airframe'], 'skipped')])
+
+    def test_未有登記就等_唔記低(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc'), registry={'4243bc': {**self.REG, 'registration': ''}})
+        self.assertEqual((results, recorded, sent), ([], [], []))
+
+    def test_新機未有_callsign_等到_settle_先推(self):
+        fresh = self._rows('4243bc', ages=(70, 10))
+        self.assertEqual(self._run(fresh, known={('type', 'FA8X')}, registry={'4243bc': self.REG})[2], [])
+        # 有 callsign（兩行）就唔使等
+        with_callsign = self._rows('4243bc', 'ANA12', ages=(70, 10))
+        sent = self._run(with_callsign, known={('type', 'FA8X'), ('airline', 'ANA')},
+                         registry={'4243bc': self.REG})[2]
+        self.assertEqual(len(sent), 1)
+
+    def test_以前見過就補做_history_唔推(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc'), registry={'4243bc': self.REG}, first_days={'4243bc': '2026-11-02'})
+        self.assertEqual(sent, [])
+        self.assertEqual(recorded, [('airframe', '4243bc', '4243bc', 'history')])
+
+    def test_地面車唔當新機(self):
+        results, recorded, sent, _ = self._run(self._rows('4243bc', category='C2'), registry={'4243bc': self.REG})
+        self.assertEqual((recorded, sent), ([], []))
+
+    def test_新機型同新註冊號一齊講_預設開關都會推(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc'), toggles=self.DEFAULT, registry={'4243bc': self.REG})
+        self.assertEqual(len(sent), 1)
+        self.assertIn('（新機型、新註冊號）', sent[0])
+        self.assertEqual(sorted(recorded), [('airframe', '4243bc', '4243bc', 'skipped'),
+                                            ('type', 'FA8X', '4243bc', 'pushed')])
+
+    def test_機型其實一早有第二架見過就補_history(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc'), registry={'4243bc': self.REG}, type_owner=('86d000', '2026-08-01'))
+        self.assertIn('（新註冊號）', sent[0])
+        self.assertIn(('type', 'FA8X', '86d000', 'history'), recorded)
+
+    def test_同一輪兩架同款新機型_先到先得(self):
+        rows = self._rows('4243bc') + self._rows('4243bd')
+        registry = {'4243bc': self.REG, '4243bd': {**self.REG, 'registration': 'VQ-BXH'}}
+        results, recorded, sent, _ = self._run(rows, registry=registry)
+        self.assertIn('新機型', sent[0])
+        self.assertNotIn('新機型', sent[1])
+        self.assertEqual(sum(1 for r in recorded if r[0] == 'type'), 1)
+
+    def test_新航空公司_識嘅機身都會推(self):
+        results, recorded, sent, _ = self._run(
+            self._rows('500416', 'VAJ95A'), known={('airframe', '500416')},
+            registry={'500416': {'registration': 'T7-TBA', 'aircraft_type': 'GL7T',
+                                 'operator': 'Avcon Jet San Marino', 'country': '聖馬力諾'}},
+            operators={'VAJ': ('Avcon Jet San Marino', 'vrs')})
+        self.assertTrue(sent[0].startswith(
+            '★ 第一次見（新航空公司）· VAJ95A | T7-TBA | GL7T | Avcon Jet San Marino | 聖馬力諾'))
+        self.assertEqual(recorded, [('airline', 'VAJ', '500416', 'pushed')])
+
+    def test_新航空公司_registry_冇公司名就用代號表個名(self):
+        sent = self._run(
+            self._rows('4243bc', 'PEX32G'), known={('airframe', '4243bc')}, registry={'4243bc': self.REG},
+            operators={'PEX': ('Pelican Express', 'vrs')})[2]
+        self.assertIn('| Pelican Express |', sent[0])
+
+    def test_callsign_打錯唔當新航空公司(self):
+        # Air Do 嘅機廣播 AOO11：架機已經有第二間公司嘅名
+        results, recorded, sent, _ = self._run(
+            self._rows('86d6aa', 'AOO11'), known={('airframe', '86d6aa')},
+            registry={'86d6aa': {'registration': 'JA612A', 'aircraft_type': 'B763', 'operator': 'Air Do',
+                                 'country': '日本'}},
+            operators={'AOO': ('As, Opened Joint Stock Company', 'vrs')})
+        self.assertEqual((recorded, sent), ([], []))
+
+    def test_唔喺代號表_或者老主顧_或者以前見過_都唔推(self):
+        base = {'known': {('airframe', '4243bc')}, 'registry': {'4243bc': self.REG}}
+        self.assertEqual(self._run(self._rows('4243bc', 'OBD890'), **base)[1:3], ([], []))
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc', 'ANA12'), operators={'ANA': ('All Nippon Airways', 'history')}, **base)
+        self.assertEqual((recorded, sent), ([('airline', 'ANA', '4243bc', 'history')], []))
+        results, recorded, sent, _ = self._run(
+            self._rows('4243bc', 'PEX32G'), operators={'PEX': ('Pelican Express', 'vrs')},
+            designator_day='2026-10-01', **base)
+        self.assertEqual((recorded, sent), ([('airline', 'PEX', '4243bc', 'history')], []))
+
+    def test_新機未有登記_新航空公司等一陣_之後用_hex_推(self):
+        no_reg = {'4243bc': {**self.REG, 'registration': ''}}
+        operators = {'PEX': ('Pelican Express', 'vrs')}
+        early = self._run(self._rows('4243bc', 'PEX32G', ages=(70, 10)), registry=no_reg, operators=operators)
+        self.assertEqual(early[1:3], ([], []))
+        results, recorded, sent, _ = self._run(self._rows('4243bc', 'PEX32G'), registry=no_reg, operators=operators)
+        self.assertTrue(sent[0].startswith('★ 第一次見（新航空公司）· PEX32G | 4243BC | FA8X | Pelican Express'))
+        self.assertEqual(recorded, [('airline', 'PEX', '4243bc', 'pushed')])
+
+    def test_一輪最多推三個_其餘留返下一輪(self):
+        rows, registry = [], {}
+        for n in range(5):
+            rows += self._rows(f'42430{n}')
+            registry[f'42430{n}'] = {**self.REG, 'registration': f'VQ-BX{n}'}
+        results, recorded, sent, _ = self._run(rows, known={('type', 'FA8X')}, registry=registry)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual([r[1] for r in recorded], ['424300', '424301', '424302'])
+
+    def test_送唔到唔記低_隔一陣再試_試夠就放棄(self):
+        base = {'known': {('type', 'FA8X')}, 'registry': {'4243bc': self.REG}}
+        results, recorded, sent, logged = self._run(self._rows('4243bc'), status=None, **base)
+        self.assertEqual((recorded, logged), ([], [('4243bc', None, False)]))
+        # 啱啱失敗過：今輪唔試
+        just = [self.NOW - timedelta(minutes=2)]
+        self.assertEqual(self._run(self._rows('4243bc'), failures=just, **base)[2], [])
+        # 之前失敗過兩次，今次第三次都唔得：記做 failed
+        old = [self.NOW - timedelta(minutes=20), self.NOW - timedelta(minutes=10)]
+        results, recorded, sent, _ = self._run(self._rows('4243bc'), failures=old, status=503, **base)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(recorded, [('airframe', '4243bc', '4243bc', 'failed')])
+
+    def test_歷史未夠長或者冇_secret_只記低(self):
+        base = {'known': {('type', 'FA8X')}, 'registry': {'4243bc': self.REG}}
+        results, recorded, sent, _ = self._run(self._rows('4243bc'), learning=True, **base)
+        self.assertEqual((recorded, sent), ([('airframe', '4243bc', '4243bc', 'history')], []))
+        results, recorded, sent, _ = self._run(self._rows('4243bc'), send=False, **base)
+        self.assertEqual((recorded, sent), ([('airframe', '4243bc', '4243bc', 'skipped')], []))
+
+
+class FirstSeenCommandTests(SimpleTestCase):
+    def test_pipeline_傳開關同冇_secret_就唔_send(self):
+        from tracking.management.commands import ingest_pipeline
+        command = ingest_pipeline.Command()
+        cfg = mock.Mock(first_seen_type_enabled=True, first_seen_airline_enabled=True,
+                        first_seen_airframe_enabled=False)
+        plane_history = {**settings.PLANE_HISTORY, 'push': {'secret': ''}}
+        with override_settings(PLANE_HISTORY=plane_history), \
+             mock.patch('web.models.SiteConfig.load', return_value=cfg), \
+             mock.patch.object(ingest_pipeline.first_seen, 'run',
+                               return_value=[('4243bc', ['airline'], 'skipped')]) as run, \
+             mock.patch.object(command.stdout, 'write') as out:
+            command._first_seen_push()
+        _, toggles, send = run.call_args[0]
+        self.assertEqual(toggles, {'type': True, 'airline': True, 'airframe': False})
+        self.assertIsNone(send)
+        self.assertIn('4243bc airline skipped', out.call_args[0][0])
+
+    def test_pipeline_出錯只係出_warning(self):
+        from tracking.management.commands import ingest_pipeline
+        command = ingest_pipeline.Command()
+        with mock.patch('web.models.SiteConfig.load', side_effect=RuntimeError('DB 死咗')), \
+             mock.patch.object(command.stderr, 'write') as err:
+            command._first_seen_push()
+        self.assertIn('first_seen_push', err.call_args[0][0])
+
+    def test_seed_預覽唔寫_apply_只補未有嘅(self):
+        from django.core.management import call_command
+
+        from tracking.management.commands import seed_first_seen
+        from tracking.models import FirstSeen
+        when = datetime(2026, 4, 10, tzinfo=timezone.utc)
+        rows = [('airframe', '4243bc', '4243bc', None, when), ('type', 'FA8X', '4243bc', None, when)]
+        with mock.patch.object(seed_first_seen.first_seen, 'history_rows', return_value=rows), \
+             mock.patch.object(seed_first_seen, 'FirstSeen') as model:
+            model.KINDS = FirstSeen.KINDS
+            model.objects.values_list.return_value = [('type', 'FA8X')]
+            out = StringIO()
+            call_command('seed_first_seen', stdout=out)
+            model.objects.bulk_create.assert_not_called()
+            self.assertIn('機身 1、機型 0、航空公司 0', out.getvalue())
+            call_command('seed_first_seen', '--apply', stdout=StringIO())
+            created = model.objects.bulk_create.call_args[0][0]
+            self.assertEqual(len(created), 1)
+
+
+class RareScoreTests(SimpleTestCase):
+    """每日稀客排行嘅分數同 badge（tracking/services/rare_ranking.py）。"""
+
+    def test_surprisal(self):
+        from tracking.services.rare_ranking import surprisal
+        self.assertEqual(surprisal(0, 255), 8.0)
+        self.assertEqual(surprisal(None, 255), 0.0)
+        self.assertEqual(surprisal(255, 255), 0.0)
+        self.assertEqual(surprisal(999, 255), 0.0)      # d > N 當 d = N，唔會負數
+
+    def test_第一次嚟嘅普通機啱啱入圍_歷史短就唔入(self):
+        from tracking.services.rare_ranking import MIN_SCORE, rank_day
+        visitor = {'icao': 'aaaaaa', 'seen': {'airframe': 0, 'type': 255, 'airline': 255, 'country': 255}}
+        items, qualified = rank_day([visitor], 255)
+        self.assertEqual((qualified, items[0]['score'], items[0]['rank']), (1, MIN_SCORE, 1))
+        self.assertEqual(items[0]['badges'], ['new_airframe'])
+        seen_100 = {'airframe': 0, 'type': 100, 'airline': 100, 'country': 100}
+        self.assertEqual(rank_day([{'icao': 'aaaaaa', 'seen': seen_100}], 100), ([], 0))
+
+    def test_新機型一定排頭(self):
+        from tracking.services.rare_ranking import rank_day
+        common = {'icao': 'aaaaaa', 'seen': {'airframe': 0, 'type': 255, 'airline': 255, 'country': 255}}
+        new_type = {'icao': 'bbbbbb', 'seen': {'airframe': 0, 'type': 0, 'airline': 255, 'country': 255}}
+        items, _ = rank_day([common, new_type], 255)
+        self.assertEqual([i['icao'] for i in items], ['bbbbbb', 'aaaaaa'])
+        self.assertEqual(items[0]['score'], 12.0)
+        self.assertEqual(items[0]['badges'], ['new_type', 'new_airframe'])
+        self.assertEqual(items[0]['reason'], 'type')
+
+    def test_badge_門檻同次序(self):
+        from tracking.services.rare_ranking import badges_for, score_visitor
+        seen = {'type': 31, 'airline': 32, 'country': 0, 'airframe': 2}     # N = 255：31 日啱啱 3 bit
+        self.assertEqual(badges_for(seen, score_visitor(seen, 255)[1]), ['rare_type', 'new_country', 'rare_airframe'])
+        seen = {'type': None, 'airline': None, 'country': 255, 'airframe': 3}
+        self.assertEqual(badges_for(seen, score_visitor(seen, 255)[1]), [])
+
+    def test_冇_badge_就用主因_同分次序係機型先(self):
+        from tracking.services.rare_ranking import rank_day
+        # 機型同公司各見過 8 日（各 4.83 bit，同分）：主因攞機型
+        seen = {'airframe': 200, 'type': 8, 'airline': 8, 'country': 255}
+        item = rank_day([{'icao': 'aaaaaa', 'seen': seen}], 255)[0][0]
+        self.assertEqual(item['reason'], 'type')
+        # 機身見過 3 日（冇 badge）但分數夠：補 rare_ + 主因
+        seen = {'airframe': 3, 'type': 60, 'airline': 60, 'country': 255}
+        item = rank_day([{'icao': 'aaaaaa', 'seen': seen}], 255, min_score=1)[0][0]
+        self.assertEqual(item['badges'], ['rare_airframe'])
+
+    def test_排序_截斷_入圍總數(self):
+        from tracking.services.rare_ranking import rank_day
+        visitors = [{'icao': f'{n:06x}', 'seen': {'airframe': 0, 'type': n, 'airline': 255, 'country': 255}}
+                    for n in (5, 0, 3, 0)]
+        items, qualified = rank_day(visitors, 255, list_size=3)
+        self.assertEqual(qualified, 4)
+        self.assertEqual([(i['rank'], i['icao']) for i in items], [(1, '000000'), (2, '000000'), (3, '000003')])
+
+    def test_航空公司_key_按代號_冇代號先用名(self):
+        from tracking.services.rare_ranking import airline_of
+        names = {'ANA': 'All Nippon Airways'}
+        codes = {'All Nippon Airways': 'ANA', 'Thai Vietjet Air': 'TVJ'}
+        # 有 callsign：key 係最多嗰個代號（同票取字母序細）；顯示用 registry 個名
+        self.assertEqual(airline_of('Avcon Jet San Marino', {'VAJ': 2, 'AOJ': 2}, names),
+                         ('c:AOJ', 'Avcon Jet San Marino'))
+        self.assertEqual(airline_of('', {'ANA': 9, 'AKX': 1}, names), ('c:ANA', 'All Nippon Airways'))
+        self.assertEqual(airline_of('-', {'JML': 1}, names), ('c:JML', 'JML'))
+        # 冇 callsign：個名對得返代號就同嗰個代號計埋一齊
+        self.assertEqual(airline_of('Thai Vietjet Air', None, names, codes), ('c:TVJ', 'Thai Vietjet Air'))
+        self.assertEqual(airline_of('Metrojet (Hong Kong)', {}, names, codes),
+                         ('n:Metrojet (Hong Kong)', 'Metrojet (Hong Kong)'))
+        self.assertIsNone(airline_of(None, None, names, codes))
+
+
+class RareHistoryTests(SimpleTestCase):
+    """rank_history()：順住日子行，當日自己唔計入自己嘅「之前見過」。"""
+
+    def _history(self):
+        from tracking.services import rare_ranking
+        days = [f'2026-12-{d:02d}' for d in range(1, 7)]
+        pairs, details = [], []
+        for day in days:
+            pairs.append(('840001', day))                       # 日日嚟嘅 ANA
+            details.append((day, '840001', 'ANA12', 'A3', f'{day}T01:00:00+00:00', f'{day}T02:00:00+00:00', None))
+        last = days[-1]
+        extra = [('500416', 'VAJ95A', 'A2'),        # 新機型、新代號
+                 ('~12345', 'X1', 'A1'),            # 唔係 ICAO 地址
+                 ('c2c2c2', None, 'C2'),            # 地面車
+                 ('eeeeee', None, None),            # 乜都認唔到
+                 ('840002', 'ANA34', 'A3')]         # 第一次嚟，冇機型資料
+        for icao, flight, category in extra:
+            pairs.append((icao, last))
+            operator = 'ANA Wings' if icao == '840002' else '-'
+            details.append((last, icao, flight, category, f'{last}T03:00:00+00:00', f'{last}T03:10:00+00:00',
+                            operator))
+        details.append((last, '500416', 'VAJ95A', 'A2', f'{last}T09:00:00+09:00', f'{last}T13:30:00+09:00',
+                        'Somebody Else'))
+        flights = [('840001', 'ANA12', 6), ('500416', 'VAJ95A', 2), ('840002', 'ANA34', 1), ('~12345', 'X1', 1)]
+        return rare_ranking.collect_history(pairs, flights, details), last
+
+    REGISTRY = {'840001': ('JA801A', '日本', 'B789', 'All Nippon Airways'),
+                '500416': ('T7-TBA', '聖馬力諾', 'GL7T', 'Avcon Jet San Marino'),
+                'c2c2c2': ('TUG1', '日本', '', ''),
+                '840002': ('JA802A', '日本', '', '')}
+
+    def test_新機排第一_常客同雜訊唔入榜(self):
+        from tracking.services import rare_ranking
+        history, last = self._history()
+        result = rare_ranking.rank_history(history, self.REGISTRY, {'ANA': 'All Nippon Airways'}, {last},
+                                           military=lambda icao: False)
+        self.assertEqual(list(result), [last])                  # 只有 keep 入面嘅日有輸出
+        day = result[last]
+        self.assertEqual((day['baseline_days'], day['visitors']), (5, 6))
+        top = day['items'][0]
+        self.assertEqual((top['icao'], top['rank'], top['registration'], top['airline']),
+                         ('500416', 1, 'T7-TBA', 'Avcon Jet San Marino'))
+        self.assertEqual(top['seen'], {'airframe': 0, 'type': 0, 'airline': 0, 'country': 0})
+        self.assertEqual(top['badges'], ['new_type', 'new_airline', 'new_country', 'new_airframe'])
+        self.assertEqual((top['passes'], top['flight']), (2, 'VAJ95A'))
+        # 時間有 UTC 同 JST 兩種寫法：按真時間比，唔係按字串
+        self.assertEqual((top['first_seen'], top['last_seen']),
+                         (f'{last}T00:00:00+00:00', f'{last}T04:30:00+00:00'))
+        icaos = [i['icao'] for i in day['items']]
+        self.assertNotIn('840001', icaos)
+        for noise in ('~12345', 'c2c2c2', 'eeeeee'):
+            self.assertNotIn(noise, icaos)
+        # 數晒全部候選（唔止上榜嗰啲）
+        self.assertEqual(day['counts'], {'new_type': 1, 'new_airline': 1, 'new_country': 1, 'new_airframe': 2})
+
+    def test_冇機型資料照靠其他維度計(self):
+        from tracking.services import rare_ranking
+        history, last = self._history()
+        result = rare_ranking.rank_history(history, self.REGISTRY, {}, {last}, military=lambda icao: False)
+        # N 得 5 日：第一次嚟嘅 ANA 機 0.5 × log2(6) = 1.29 分，入唔到圍；但 seen 要啱
+        self.assertEqual([i['icao'] for i in result[last]['items']], ['500416'])
+        history.days.append('2026-12-07')
+        history.day_icaos['2026-12-07'] = {'840002'}
+        history.details['2026-12-07'] = {'840002': {'passes': 1, 'flights': Counter({'ANA34': 1}),
+                                                    'categories': Counter(), 'operators': Counter(),
+                                                    'first': None, 'last': None}}
+        with mock.patch.object(rare_ranking, 'MIN_SCORE', 0):
+            result = rare_ranking.rank_history(history, self.REGISTRY, {}, {'2026-12-07'},
+                                               military=lambda icao: False)
+        item = result['2026-12-07']['items'][0]
+        self.assertEqual(item['seen'], {'airframe': 1, 'type': None, 'airline': 6, 'country': 6})
+        self.assertEqual(item['airline'], 'ANA')            # 冇名：顯示代號
+
+    def test_公司名次序_registry_先_跟住當日_pass_再到歷史寫法(self):
+        from tracking.services import rare_ranking
+        history, last = self._history()
+        with mock.patch.object(rare_ranking, 'MIN_SCORE', 0):
+            result = rare_ranking.rank_history(history, self.REGISTRY, {'ANA': 'All Nippon Airways'}, {last},
+                                               military=lambda icao: False)
+        names = {i['icao']: i['airline'] for i in result[last]['items']}
+        self.assertEqual(names['500416'], 'Avcon Jet San Marino')      # registry 有名，唔理 pass 寫乜
+        self.assertEqual(names['840002'], 'ANA Wings')                 # registry 冇名：用當日 pass 嗰個
+        self.assertEqual(names['840001'], 'All Nippon Airways')
+        registry = dict(self.REGISTRY, **{'840001': ('JA801A', '日本', 'B789', '')})
+        with mock.patch.object(rare_ranking, 'MIN_SCORE', 0):
+            result = rare_ranking.rank_history(history, registry, {'ANA': 'All Nippon Airways'}, {last},
+                                               military=lambda icao: False)
+        names = {i['icao']: i['airline'] for i in result[last]['items']}
+        self.assertEqual(names['840001'], 'All Nippon Airways')        # 兩樣都冇：代號嘅歷史寫法
+
+    def test_第一次見記錄只補_badge_唔改分數次序(self):
+        from tracking.services.rare_ranking import overlay_events
+        day = {'items': [{'icao': 'a', 'score': 9.0, 'badges': ['rare_airline', 'rare_airframe']},
+                         {'icao': 'b', 'score': 5.0, 'badges': ['new_airframe']}]}
+        overlay_events(day, [('airline', 'a'), ('airframe', 'b'), ('type', 'zz'), ('other', 'a')])
+        self.assertEqual(day['items'][0]['badges'], ['new_airline', 'rare_airline', 'rare_airframe'])
+        self.assertEqual(day['items'][1]['badges'], ['new_airframe'])
+        self.assertEqual([i['score'] for i in day['items']], [9.0, 5.0])
+
+
+class RareFirstSeenEventsTests(SimpleTestCase):
+    def test_按_JST_日分_唔計由舊資料補返嘅記錄(self):
+        from tracking.models import FirstSeen
+        from tracking.services import rare_ranking
+        rows = [('airline', 'aaaaaa', datetime(2026, 12, 22, 14, 59, tzinfo=timezone.utc)),     # JST 12-22 23:59
+                ('airframe', 'aaaaaa', datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)),     # JST 12-23 00:00
+                ('type', 'bbbbbb', datetime(2026, 12, 23, 3, 0, tzinfo=timezone.utc))]
+        with mock.patch.object(rare_ranking.FirstSeen, 'objects') as objects:
+            chain = objects.filter.return_value.exclude
+            chain.return_value.values_list.return_value = rows
+            got = rare_ranking.load_first_seen_events(['2026-12-22', '2026-12-23'])
+        self.assertEqual(got, {'2026-12-22': [('airline', 'aaaaaa')],
+                               '2026-12-23': [('airframe', 'aaaaaa'), ('type', 'bbbbbb')]})
+        chain.assert_called_once_with(status=FirstSeen.HISTORY)
+        bounds = objects.filter.call_args.kwargs
+        self.assertEqual(bounds['seen_at__gte'].astimezone(timezone.utc), datetime(2026, 12, 21, 15, tzinfo=timezone.utc))
+        self.assertEqual(bounds['seen_at__lt'].astimezone(timezone.utc), datetime(2026, 12, 23, 15, tzinfo=timezone.utc))
+        self.assertEqual(rare_ranking.load_first_seen_events([]), {})
+
+
+class RareSnapshotTests(SimpleTestCase):
+    def _snapshot(self, tmp, payload):
+        from tracking.services import json_snapshot, rare_ranking
+        path = Path(tmp) / 'rare-ranking.json'
+        json_snapshot.write_json_atomic(path, payload)
+        return mock.patch.object(rare_ranking, '_CACHE', json_snapshot.JsonFileCache(path, rare_ranking._valid))
+
+    def test_讀返寫出嚟嘅檔_日子範圍(self):
+        from tracking.services import rare_ranking
+        days = {'2026-12-22': {'baseline_days': 255, 'visitors': 850, 'qualified': 36, 'counts': {},
+                               'items': [{'icao': '500416', 'rank': 1}]}}
+        snapshot = {'version': rare_ranking.RANK_VERSION, 'generated_at': '2026-12-24T05:00:00+00:00', 'days': days}
+        with tempfile.TemporaryDirectory() as tmp, self._snapshot(tmp, snapshot):
+            got = rare_ranking.get_day('2026-12-22', today_jst='2026-12-24')
+            self.assertEqual((got['pending'], got['qualified'], got['items'][0]['icao']), (False, 36, '500416'))
+            self.assertEqual(got['available'], {'from': '2026-12-22', 'to': '2026-12-24'})
+            # 範圍內但未計（例如啱啱過咗午夜）
+            pending = rare_ranking.get_day('2026-12-24', today_jst='2026-12-24')
+            self.assertEqual((pending['pending'], pending['items']), (True, []))
+            for day in ('2026-12-21', '2026-12-25'):
+                with self.assertRaises(rare_ranking.RareDayOutOfRange) as ctx:
+                    rare_ranking.get_day(day, today_jst='2026-12-24')
+                self.assertEqual((ctx.exception.available_from, ctx.exception.available_to),
+                                 ('2026-12-22', '2026-12-24'))
+            # 暫存檔冇留低
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ['rare-ranking.json'])
+
+    def test_未有檔或者版本唔啱就係未準備好(self):
+        from tracking.services import json_snapshot, rare_ranking
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = json_snapshot.JsonFileCache(Path(tmp) / 'nope.json', rare_ranking._valid)
+            with mock.patch.object(rare_ranking, '_CACHE', missing), \
+                 self.assertRaises(rare_ranking.SnapshotUnavailable):
+                rare_ranking.get_day('2026-12-22')
+            with self._snapshot(tmp, {'version': 0, 'days': {}}), \
+                 self.assertRaises(rare_ranking.SnapshotUnavailable):
+                rare_ranking.get_day('2026-12-22')
+
+
+class RefreshStatsCacheCommandTests(SimpleTestCase):
+    def _call(self, *args, stats=None, rare=None):
+        from django.core.management import call_command
+
+        from tracking.management.commands import refresh_stats_cache as command
+        ok = {'duration_seconds': 0.1}
+        with mock.patch.object(command, 'refresh_stats_cache', side_effect=stats, return_value=ok) as stats_mock, \
+             mock.patch.object(command.rare_ranking, 'refresh_rare_ranking', side_effect=rare,
+                               return_value=ok) as rare_mock:
+            out = StringIO()
+            try:
+                call_command('refresh_stats_cache', *args, stdout=out)
+                error = None
+            except Exception as e:
+                error = e
+        return stats_mock, rare_mock, out.getvalue(), error
+
+    def test_預設兩樣都做_only_淨係做一樣(self):
+        stats, rare, out, error = self._call()
+        self.assertEqual((stats.call_count, rare.call_count, error), (1, 1, None))
+        self.assertIn('統計 cache 已更新', out)
+        self.assertIn('稀客排行已更新', out)
+        stats, rare, _, _ = self._call('--only', 'rare')
+        self.assertEqual((stats.call_count, rare.call_count), (0, 1))
+        stats, rare, _, _ = self._call('--only', 'stats')
+        self.assertEqual((stats.call_count, rare.call_count), (1, 0))
+
+    def test_一樣失敗唔阻另一樣_最後照報錯(self):
+        from django.core.management.base import CommandError
+        from django.db import DatabaseError
+        boom = RuntimeError('stats 爆咗')
+        stats, rare, out, error = self._call(stats=boom)
+        self.assertEqual(rare.call_count, 1)
+        self.assertIn('稀客排行已更新', out)
+        self.assertIs(error, boom)
+        stats, rare, out, error = self._call(rare=DatabaseError('read timed out'))
+        self.assertIn('統計 cache 已更新', out)
+        self.assertIsInstance(error, CommandError)
+        self.assertIn('稀客排行', str(error))
