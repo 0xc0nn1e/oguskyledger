@@ -188,8 +188,9 @@ function buildPopup(p) {
   const vs = (p.rate != null) ? ((p.rate > 0 ? '+' : '') + Math.round(p.rate) + ' ft/min') : null;
   const hdg = (p.track != null) ? (Math.round(p.track) + '°') : null;
   const route = (p.from || p.to) ? `${p.from || '—'} › ${p.to || '—'}` : null;
-  const fr24 = p.reg ? `https://www.flightradar24.com/data/aircraft/${p.reg.toLowerCase()}`
-                     : `https://www.flightradar24.com/data/aircraft/${p.hex}`;
+  // 登記號碼 / hex 係外面嚟嘅資料：入 URL 前 encode，入 attribute 前 esc
+  const fr24 = 'https://www.flightradar24.com/data/aircraft/'
+    + encodeURIComponent(String(p.reg || p.hex || '').toLowerCase());
   const emTag = isEmerg(p) ? ` <span style="color:#ff5b5b;font-weight:700">⚠ ${esc(emergTag(p))}</span>` : '';
   let h = `<div class="pop"><div class="pop-h"><a href="/aircraft/${esc(p.hex)}/" style="color:inherit;text-decoration:none">${esc(nameOf(p))} ›</a>${emTag}</div>`;
   h += prow(T.map_reg, p.reg);
@@ -203,7 +204,7 @@ function buildPopup(p) {
   h += prow(T.map_hdg, hdg);
   h += prow('Squawk', p.squawk);
   h += prow('ICAO', (p.hex || '').toUpperCase());
-  h += `<a class="pop-link" href="${fr24}" target="_blank" rel="noopener">${esc(T.map_fr24)} ↗</a>`;
+  h += `<a class="pop-link" href="${esc(fr24)}" target="_blank" rel="noopener">${esc(T.map_fr24)} ↗</a>`;
   return h + '</div>';
 }
 

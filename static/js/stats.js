@@ -410,7 +410,7 @@ function renderCoverage(cv) {
     const len = R * (km / max);
     const a0 = i * 22.5 - 11.25, a1 = i * 22.5 + 11.25;
     const n = (cv.samples && cv.samples[i]) || 0;
-    wedges += `<path class="wedge" d="M${cx},${cy} L${px(len, a0).toFixed(1)},${py(len, a0).toFixed(1)} A${len.toFixed(1)},${len.toFixed(1)} 0 0 1 ${px(len, a1).toFixed(1)},${py(len, a1).toFixed(1)} Z"><title>${km.toFixed(1)} km · ${n}</title></path>`;
+    wedges += `<path class="wedge" d="M${cx},${cy} L${px(len, a0).toFixed(1)},${py(len, a0).toFixed(1)} A${len.toFixed(1)},${len.toFixed(1)} 0 0 1 ${px(len, a1).toFixed(1)},${py(len, a1).toFixed(1)} Z"><title>${cv.approx ? '≈ ' + Math.round(km) : km.toFixed(1)} km · ${n}</title></path>`;
   }
   const dirs = T.stats_compass_dir || ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   let labels = '';

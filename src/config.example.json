@@ -30,7 +30,18 @@
     ],
     "csrf_trusted_origins": [
       "https://your-domain.example.com"
-    ]
+    ],
+    "trusted_proxies": [],
+    "client_ip_header": "",
+    "secure_proxy_header": [
+      "X-Forwarded-Proto",
+      "https"
+    ],
+    "https_redirect": false,
+    "hsts_seconds": 0
+  },
+  "fr24": {
+    "enabled": false
   },
   "backup": {
     "dir": "",

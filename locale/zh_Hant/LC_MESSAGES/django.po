@@ -35,6 +35,10 @@ msgstr "今日記錄"
 msgid "uptime"
 msgstr "已運行"
 
+#, python-format
+msgid "Too many failed sign-in attempts. Try again in %(minutes)d min."
+msgstr "登入失敗次數太多，請 %(minutes)d 分鐘後再試。"
+
 #~ msgid "Details · plane-history"
 #~ msgstr "詳細 · plane-history"
 

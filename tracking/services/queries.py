@@ -548,9 +548,19 @@ COVERAGE_MAX_KM = 400
 # 個圖就會靜靜哋覆蓋更長時間，同 UI 講嘅嘢對唔上。同上面航向羅盤一樣明寫 seen_at 範圍。
 COVERAGE_DAYS = 30
 
+# 公開版覆蓋圖用嘅圓心：接收機座標化整到呢個格（度）。0.05° 大約係南北 5.5 km、東西 4.5 km。
+COVERAGE_PUBLIC_GRID_DEG = 0.05
 
-def query_coverage():
+
+def query_coverage(public=False):
     """接收範圍極座標圖：由接收機睇出去 16 個方位，每個方位收得幾遠。
+
+    **public=True（未登入訪客見到嗰個）用化整咗嘅圓心**：每格嘅數字係「圓心去最遠嗰個
+    飛機位置嘅距離」，而飛機位置係公開攞得到嘅（/api/aircraft/track）。用真座標計嘅話，
+    16 個方位就係 16 條「離某個已知點啱啱 X km」嘅條件，夾埋可以將屋企定位到一棟樓；
+    將距離四捨五入都唔夠，睇住個數幾時跳都可以慢慢迫近。所以公開版成個計算都唔掂真座標，
+    淨係用化整到 0.05° 格嘅圓心 —— 出到去嘅數字只會透露呢個格，同網站本身寫嘅地區一樣粗。
+    登入咗（機主）先用真座標（public=False）。
 
     **窗口限制**：只計最近 `COVERAGE_DAYS` 日嘅 `sightings_raw`。`aircraft_passes`
     冇 lat/lon，所以砌唔到更長窗口——呢個圖唔係歷來最遠紀錄。想要歷來紀錄要另開
@@ -562,6 +572,9 @@ def query_coverage():
     rx_lat, rx_lon = rx.get('lat'), rx.get('lon')
     if rx_lat is None or rx_lon is None:
         return None
+    if public:
+        rx_lat = round(rx_lat / COVERAGE_PUBLIC_GRID_DEG) * COVERAGE_PUBLIC_GRID_DEG
+        rx_lon = round(rx_lon / COVERAGE_PUBLIC_GRID_DEG) * COVERAGE_PUBLIC_GRID_DEG
 
     # seen_at 存 ISO UTC string，可以直接做 lexicographic 範圍比較（同 query_stats
     # 個羅盤一樣），順帶食到 idx_sightings_seen_at。
@@ -597,7 +610,8 @@ def query_coverage():
             if r['bucket'] is None:
                 continue
             b = int(r['bucket']) % 16
-            km = round(float(r['max_km']), 1)
+            # 公開版圓心本身偏咗幾 km，出小數位只會扮準
+            km = float(round(float(r['max_km']))) if public else round(float(r['max_km']), 1)
             buckets[b] = km
             samples[b] = int(r['cnt'])
             max_km = max(max_km, km)
@@ -612,6 +626,7 @@ def query_coverage():
         'samples': samples,
         'max': max_km,
         'since': since,
+        'approx': public,
     }
 
 
@@ -776,8 +791,9 @@ def query_live():
     try:
         with urllib.request.urlopen(_SOURCE_URL, timeout=8) as resp:
             payload = json.loads(resp.read().decode('utf-8'))
-    except Exception as e:
-        return {'aircraft': [], 'error': str(e), 'count_pos': 0, 'count_total': 0}
+    except Exception:
+        # 唔好將 exception 原文交出去：呢個係公開 API，錯誤訊息可能帶住接收機嘅地址
+        return {'aircraft': [], 'error': 'receiver_unavailable', 'count_pos': 0, 'count_total': 0}
 
     raw = payload.get('aircraft', []) or []
     out = []
@@ -1045,9 +1061,10 @@ def query_aircraft_track(icao, from_iso, to_iso):
         } for r in _dict_cursor(cur)]
 
 
-# planespotters 相 cache（icao -> (photo|None, fetched_at)）；process-local，避免重複打 planespotters。
+# planespotters 相 cache（icao -> (photo|None, 幾時過期)）；process-local，避免重複打 planespotters。
 _PHOTO_CACHE = {}
-_PHOTO_TTL = 86400  # 1 日
+_PHOTO_TTL = 86400  # 查到（有相，或者 planespotters 答咗冇相）留 1 日
+_PHOTO_FAIL_TTL = 600  # 查唔到（timeout / planespotters 出錯）10 分鐘後再試，唔好當咗「冇相」成日
 _PHOTO_CACHE_MAX = 4096  # cache 上限：防公開 endpoint 被灌大量唯一 icao 谷爆 memory
 _ICAO_RE = re.compile(r'[0-9a-f]{6}')
 
@@ -1063,9 +1080,9 @@ def query_aircraft_photo(icao):
         return None
     now = time.time()
     hit = _PHOTO_CACHE.get(icao)
-    if hit and now - hit[1] < _PHOTO_TTL:
+    if hit and now < hit[1]:
         return hit[0]
-    photo = None
+    photo, ttl = None, _PHOTO_TTL
     try:
         req = urllib.request.Request(
             f'https://api.planespotters.net/pub/photos/hex/{icao}',
@@ -1079,10 +1096,10 @@ def query_aircraft_photo(icao):
             if src:
                 photo = {'src': src, 'link': ph.get('link'), 'photographer': ph.get('photographer')}
     except Exception:
-        photo = None   # planespotters timeout / 死 → 當冇相，唔好爆
+        photo, ttl = None, _PHOTO_FAIL_TTL   # planespotters timeout / 死 → 暫時當冇相，唔好爆
     if len(_PHOTO_CACHE) >= _PHOTO_CACHE_MAX:
         _PHOTO_CACHE.pop(next(iter(_PHOTO_CACHE)), None)   # 超上限 → evict 最舊（防 memory 谷爆）
-    _PHOTO_CACHE[icao] = (photo, now)
+    _PHOTO_CACHE[icao] = (photo, now + ttl)
     return photo
 
 

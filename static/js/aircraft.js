@@ -347,9 +347,9 @@ async function load() {
   const catIcon = categoryIcon(a.category);
   const name = (catIcon ? catIcon + ' ' : '') + a.icao;
   const route = (a.from || a.to) ? `${esc(a.from || '—')} › ${esc(a.to || '—')}` : null;
-  const fr24 = a.registration
-    ? `https://www.flightradar24.com/data/aircraft/${a.registration.toLowerCase()}`
-    : `https://www.flightradar24.com/data/aircraft/${icao.toLowerCase()}`;
+  // 登記號碼係外面抄返嚟嘅資料：入 URL 前 encode，入 attribute 前 esc
+  const fr24 = 'https://www.flightradar24.com/data/aircraft/'
+    + encodeURIComponent((a.registration || icao).toLowerCase());
   const peak = (a.peak_alt != null) ? Math.round(a.peak_alt).toLocaleString() + ' ft' : '—';
   const spd = (a.max_gs != null) ? Math.round(a.max_gs) + ' kt' : '—';
   body.innerHTML = `
@@ -366,7 +366,7 @@ async function load() {
           ${kvRow(T.ac_col_to, esc(a.to))}
           ${kvRow(T.ac_samples, a.samples ? esc(a.samples.toLocaleString()) : '')}
           ${kvRow('ICAO', esc(a.icao))}
-          <div class="row"><div class="k">FR24</div><div class="v"><a href="${fr24}" target="_blank" rel="noopener">${esc(T.map_fr24)} ↗</a></div></div>
+          <div class="row"><div class="k">FR24</div><div class="v"><a href="${esc(fr24)}" target="_blank" rel="noopener">${esc(T.map_fr24)} ↗</a></div></div>
         </div>${srcBadge(a)}</div>
       </section>
       <div><div class="stats-grid">

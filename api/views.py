@@ -15,15 +15,22 @@ Stub 暫時回 200 + {todo: True}，畀 frontend 知道 endpoint 存在。下輪
 """
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from django.http import JsonResponse
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 
 from notifications.models import PushRule
+from src.jst_dates import jst_day_utc_bounds
 from tracking.services import queries
-from tracking.services.stats_cache import StatsCacheUnavailable, get_stats_section
+from tracking.services.stats_cache import (
+    StatsCacheUnavailable,
+    get_exact_coverage,
+    get_stats_section,
+)
+from web.clientip import client_net
 from web.models import SiteConfig
 
 
@@ -44,9 +51,12 @@ def _day_param(request):
     if not _DAY_RE.fullmatch(raw):
         return None
     try:
-        return date.fromisoformat(raw).isoformat()
-    except ValueError:
+        day = date.fromisoformat(raw).isoformat()
+        # 0001-01-01 係真日子，但 JST 00:00 轉做 UTC 會跌出 datetime 範圍（OverflowError，以前變 500）
+        jst_day_utc_bounds(day)
+    except (ValueError, OverflowError):
         return None
+    return day
 
 
 def _is_watched(icao):
@@ -101,8 +111,19 @@ def dashboard(request):
 
 @api_view(['GET'])
 def stats(request):
-    """/api/stats：只讀每小時預先計算嘅持久 cache，唔喺 request 跑慢 SQL。"""
-    return _stats_cache_response('stats')
+    """/api/stats：只讀每小時預先計算嘅持久 cache，唔喺 request 跑慢 SQL。
+
+    覆蓋圖有兩個版本：cache 入面 `stats.coverage` 係公開版（圓心化整）；登入咗（機主）
+    就換做以真座標計嗰個。原因睇 queries.query_coverage()。
+    """
+    response = _stats_cache_response('stats')
+    if response.status_code == 200 and request.user.is_authenticated:
+        exact = get_exact_coverage()
+        if exact:
+            response.data = {**response.data, 'coverage': exact}
+            # 呢份有真座標計出嚟嘅數：講明唔畀任何中途 cache（例如日後喺 Cloudflare 加 cache rule）存低
+            response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @api_view(['GET'])
@@ -175,13 +196,55 @@ def watch(request):
     return Response({'watched': _is_watched(icao)})
 
 
+# 一個 pass 最長都係 6 個鐘左右（20 分鐘冇訊號就斷開）；12 個鐘夠晒有餘。
+TRACK_MAX_SPAN = timedelta(hours=12)
+
+
+class _AnonTrackThrottle(AnonRateThrottle):
+    """未登入嘅軌跡查詢限速（登入咗唔限）。按訪客真 IP 計（IPv6 計成個 /64），唔係反向代理個 IP。
+
+    軌跡本身係公開資料，但成批拉晒（幾十萬個 pass）就砌得返成個接收範圍，
+    所以唔畀人無限量咁攞。次數喺 settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']。
+    """
+
+    def get_ident(self, request):
+        return client_net(request)
+
+
+class TrackBurstThrottle(_AnonTrackThrottle):
+    scope = 'track_burst'
+
+
+class TrackDailyThrottle(_AnonTrackThrottle):
+    scope = 'track_daily'
+
+
+def _track_range(request):
+    """`from` / `to` → UTC ISO 界線（6 位微秒，同 seen_at 一樣寫法）；唔合格回 None。
+
+    要係帶時區嘅 ISO 時間、from 唔遲過 to、相差唔過 TRACK_MAX_SPAN。以前冇限，
+    一個 request 可以攞晒一架機 30 日嘅座標。
+    """
+    try:
+        start = datetime.fromisoformat(request.GET.get('from', ''))
+        end = datetime.fromisoformat(request.GET.get('to', ''))
+        if start.tzinfo is None or end.tzinfo is None:
+            return None
+        if not timedelta(0) <= end - start <= TRACK_MAX_SPAN:
+            return None
+        return tuple(t.astimezone(timezone.utc).isoformat(timespec='microseconds') for t in (start, end))
+    except (ValueError, OverflowError):
+        return None
+
+
 @api_view(['GET'])
+@throttle_classes([TrackBurstThrottle, TrackDailyThrottle])
 def aircraft_track(request):
     """/api/aircraft/track?icao=&from=&to=：單一 pass 嘅 sightings_raw 軌跡。"""
-    icao = request.GET.get('icao', '')
-    from_iso = request.GET.get('from', '')
-    to_iso = request.GET.get('to', '')
-    return Response({'points': queries.query_aircraft_track(icao, from_iso, to_iso)})
+    bounds = _track_range(request)
+    if bounds is None:
+        return Response({'error': 'bad_range'}, status=400)
+    return Response({'points': queries.query_aircraft_track(request.GET.get('icao', ''), *bounds)})
 
 
 @api_view(['GET'])
@@ -229,8 +292,8 @@ def today(request):
             page = 1
         offset = (page - 1) * page_size
         rows = rows_all[offset:offset + page_size]
-    # 唔加 filter 嘅版本，攞返 dropdown 全部可選值
-    all_rows = queries.query_rows(day, sort)
+    # 唔加 filter 嘅版本，攞返 dropdown 全部可選值；本身冇 filter 就係同一批 row，唔使再 query 一次
+    all_rows = rows_all if not any(filters.values()) else queries.query_rows(day, sort)
     countries = sorted({r['country'] for r in all_rows if r['country'] != '-'})
     operators = sorted({r['operator'] for r in all_rows if r['operator'] != '-'})
     types = sorted({r['aircraft_type'] for r in all_rows if r['aircraft_type'] != '-'})

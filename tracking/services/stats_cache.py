@@ -18,11 +18,13 @@ from django.core.serializers.json import DjangoJSONEncoder
 from tracking.services import queries
 
 
+# v4：`stats.coverage` 改做公開版（圓心化整），真座標版另外放喺頂層 `coverage_exact`，
+# 淨係登入咗先攞到（原因睇 queries.query_coverage）。
 # v3：stats section 加咗 `mil_top` / `mil_summary`（美軍機榜）。
 # v2：stats section 加咗 `coverage`（接收範圍極座標圖）。舊 snapshot 冇呢個 key，
 # 唔 bump 嘅話 web 會讀住舊檔然後前端攞唔到 coverage —— load_stats_cache() 會
 # 憑 version 判定唔相容，逼 /api/stats 回 503 直到 refresh_stats_cache 重新生成。
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 CACHE_PATH = Path(settings.BASE_DIR) / 'data' / 'stats-cache.json'
 
 _MEMORY_CACHE = {'mtime_ns': None, 'snapshot': None}
@@ -38,7 +40,10 @@ def refresh_stats_cache():
     stats = queries.query_stats()
     # 覆蓋圖要全表掃 sightings_raw 嘅 lat/lon（~0.9 秒 / 296k row），
     # 所以一定要留喺呢個每小時 job，唔好落 request path。
-    stats['coverage'] = queries.query_coverage()
+    # `stats` 成個 section 會原樣交畀未登入訪客，所以入面只可以係公開版；
+    # 真座標版擺喺 section 外面，冇人特登攞就唔會出街。
+    stats['coverage'] = queries.query_coverage(public=True)
+    coverage_exact = queries.query_coverage()
     discover = queries.query_discover()
     snapshot = {
         'version': CACHE_VERSION,
@@ -46,6 +51,7 @@ def refresh_stats_cache():
         'duration_seconds': round(time.monotonic() - started, 3),
         'stats': stats,
         'discover': discover,
+        'coverage_exact': coverage_exact,
     }
 
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +114,11 @@ def load_stats_cache():
 
     _MEMORY_CACHE.update({'mtime_ns': stat.st_mtime_ns, 'snapshot': snapshot})
     return snapshot
+
+
+def get_exact_coverage():
+    """以接收機真座標計嘅覆蓋圖（登入咗先用）；冇就回 None。"""
+    return load_stats_cache().get('coverage_exact')
 
 
 def get_stats_section(section):

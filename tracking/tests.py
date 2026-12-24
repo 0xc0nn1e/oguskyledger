@@ -486,6 +486,97 @@ class PipelineOrderTests(SimpleTestCase):
         self.assertLess(names.index('archive_raw.py'), names.index('prune_raw.py'))
 
 
+class CoveragePrivacyTests(SimpleTestCase):
+    """公開版覆蓋圖唔可以用接收機真座標計（原因睇 queries.query_coverage）。"""
+
+    RX = {'lat': 12.3412345, 'lon': 45.6787654}   # 亂作嘅座標（唔係日本）
+
+    def _run(self, public):
+        cursor = mock.MagicMock()
+        cursor.description = [('bucket',), ('max_km',), ('cnt',), ('since',)]
+        cursor.fetchall.return_value = [(0, 301.44, 12, '2026-11-25T00:00:01.000000+00:00'),
+                                        (4, 120.06, 3, '2026-11-24T10:00:00.000000+00:00')]
+        connection = mock.MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with self.settings(PLANE_HISTORY={'receiver': self.RX}), \
+                mock.patch.object(queries, 'connection', connection):
+            result = queries.query_coverage(public=public)
+        return result, cursor.execute.call_args.args[1]
+
+    def test_公開版嘅_SQL_完全冇真座標(self):
+        result, params = self._run(public=True)
+        for secret in self.RX.values():
+            self.assertNotIn(secret, params)
+        # 圓心化整到 0.05° 格
+        self.assertAlmostEqual(params[0], 45.70)   # lon
+        self.assertAlmostEqual(params[1], 12.35)   # lat
+        self.assertEqual([params[i] for i in (3, 4)], [params[0]] * 2)
+        self.assertEqual([params[i] for i in (2, 5)], [params[1]] * 2)
+        self.assertTrue(result['approx'])
+        self.assertEqual((result['buckets'][0], result['buckets'][4], result['max']), (301.0, 120.0, 301.0))
+
+    def test_登入版用真座標_保留小數(self):
+        result, params = self._run(public=False)
+        self.assertEqual((params[0], params[1]), (self.RX['lon'], self.RX['lat']))
+        self.assertFalse(result['approx'])
+        self.assertEqual((result['buckets'][0], result['max']), (301.4, 301.4))
+
+    def test_cache_入面公開版喺_stats_真座標版喺外面(self):
+        from tracking.services import stats_cache
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(stats_cache, 'CACHE_PATH', Path(d) / 'stats-cache.json'), \
+                mock.patch.dict(stats_cache._MEMORY_CACHE, {'mtime_ns': None, 'snapshot': None}), \
+                mock.patch.object(queries, 'query_stats', return_value={'hourly': []}), \
+                mock.patch.object(queries, 'query_discover', return_value={}), \
+                mock.patch.object(queries, 'query_coverage',
+                                  side_effect=lambda public=False: {'approx': public}) as coverage:
+            stats_cache.refresh_stats_cache()
+            stats, _ = stats_cache.get_stats_section('stats')
+            self.assertEqual(stats['coverage'], {'approx': True})
+            self.assertEqual(stats_cache.get_exact_coverage(), {'approx': False})
+            self.assertNotIn('coverage_exact', stats)
+            self.assertEqual(coverage.call_count, 2)
+
+    def test_live_出錯唔交出_exception_原文(self):
+        with mock.patch.object(queries, '_SOURCE_URL', 'http://receiver.test/secret-path'), \
+                mock.patch.dict(queries._LIVE_CACHE, {'at': 0.0, 'data': None}), \
+                mock.patch.object(queries.urllib.request, 'urlopen',
+                                  side_effect=OSError('cannot reach http://receiver.test/secret-path')):
+            result = queries.query_live()
+        self.assertEqual(result['error'], 'receiver_unavailable')
+        self.assertNotIn('receiver.test', json.dumps(result))
+
+
+class PhotoCacheTests(SimpleTestCase):
+    """planespotters 查唔到（timeout / 出錯）唔好當「冇相」記足一日。"""
+
+    def setUp(self):
+        queries._PHOTO_CACHE.clear()
+        self.addCleanup(queries._PHOTO_CACHE.clear)
+
+    def test_出錯只記十分鐘_查到先記一日(self):
+        with mock.patch.object(queries.urllib.request, 'urlopen', side_effect=TimeoutError), \
+                mock.patch.object(queries.time, 'time', return_value=1000.0):
+            self.assertIsNone(queries.query_aircraft_photo('86ec12'))
+        self.assertEqual(queries._PHOTO_CACHE['86ec12'], (None, 1000.0 + queries._PHOTO_FAIL_TTL))
+        self.assertLess(queries._PHOTO_FAIL_TTL, 3600)
+
+        body = BytesIO(json.dumps({'photos': [{'thumbnail_large': {'src': 'https://example.com/a.jpg'},
+                                               'link': 'https://example.com/p', 'photographer': 'X'}]}).encode())
+        fake = mock.MagicMock()
+        fake.__enter__.return_value = body
+        # 十分鐘內：用 cache，唔再打出去；過咗就再試，今次查到
+        with mock.patch.object(queries.urllib.request, 'urlopen', return_value=fake) as urlopen:
+            with mock.patch.object(queries.time, 'time', return_value=1000.0 + 599):
+                self.assertIsNone(queries.query_aircraft_photo('86ec12'))
+            self.assertEqual(urlopen.call_count, 0)
+            with mock.patch.object(queries.time, 'time', return_value=1000.0 + 601):
+                photo = queries.query_aircraft_photo('86ec12')
+            self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(photo['src'], 'https://example.com/a.jpg')
+        self.assertEqual(queries._PHOTO_CACHE['86ec12'][1], 1000.0 + 601 + queries._PHOTO_TTL)
+
+
 class VrsCloneTests(SimpleTestCase):
     def test_舊_clone_都會補返新加嘅_sparse_path(self):
         from tracking.services import route_import

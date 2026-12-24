@@ -6,11 +6,18 @@
 import json
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.template.loader import get_template
 
-from web.middleware import AircraftGooglebotBlockMiddleware
+from web import login_throttle
+from web.clientip import client_ip, client_net, is_direct_lan
+from web.middleware import (
+    AircraftGooglebotBlockMiddleware,
+    ProxyHttpsRedirectMiddleware,
+    SecureCookieMiddleware,
+)
 from web.views import _fmt_jst
 
 
@@ -182,3 +189,301 @@ class AircraftGooglebotBlockMiddlewareTests(SimpleTestCase):
                 response = self._response(path, user_agent)
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(self.passed_downstream)
+
+
+_THROTTLE_CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    'login-throttle': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+                       'LOCATION': 'login-throttle-tests'},
+}
+
+
+class ClientIpTests(SimpleTestCase):
+    """訪客 IP：淨係信 config 列明嘅代理轉交嘅 header。"""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def test_冇設定可信代理就用_REMOTE_ADDR_header_唔理(self):
+        request = self.factory.get('/', REMOTE_ADDR='10.0.0.9', HTTP_CF_CONNECTING_IP='203.0.113.5')
+        with override_settings(TRUSTED_PROXIES=frozenset(), CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP'):
+            self.assertEqual(client_ip(request), '10.0.0.9')
+            self.assertTrue(is_direct_lan(request))
+
+    @override_settings(TRUSTED_PROXIES=frozenset({'10.0.0.2'}), CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+    def test_可信代理轉交嘅_header_先信(self):
+        via_proxy = self.factory.get('/', REMOTE_ADDR='10.0.0.2', HTTP_CF_CONNECTING_IP='203.0.113.5')
+        self.assertEqual(client_ip(via_proxy), '203.0.113.5')
+        self.assertFalse(is_direct_lan(via_proxy))
+        # LAN 上其他機直連、自己加 header 扮人：唔信
+        spoof = self.factory.get('/', REMOTE_ADDR='10.0.0.9', HTTP_CF_CONNECTING_IP='203.0.113.5')
+        self.assertEqual(client_ip(spoof), '10.0.0.9')
+        self.assertTrue(is_direct_lan(spoof))
+        # 代理冇帶 header，或者 header 唔係 IP：用返代理自己個 IP
+        for bad in ({}, {'HTTP_CF_CONNECTING_IP': 'not-an-ip'}, {'HTTP_CF_CONNECTING_IP': ''}):
+            with self.subTest(extra=bad):
+                self.assertEqual(client_ip(self.factory.get('/', REMOTE_ADDR='10.0.0.2', **bad)), '10.0.0.2')
+
+    @override_settings(TRUSTED_PROXIES=frozenset({'10.0.0.2'}), CLIENT_IP_HEADER='HTTP_X_FORWARDED_FOR')
+    def test_X_Forwarded_For_用最尾嗰個(self):
+        # 頭嗰個係訪客自己寫得嘅；最尾先係可信代理加嘅
+        request = self.factory.get('/', REMOTE_ADDR='10.0.0.2', HTTP_X_FORWARDED_FOR='1.1.1.1, 203.0.113.5')
+        self.assertEqual(client_ip(request), '203.0.113.5')
+
+    @override_settings(TRUSTED_PROXIES=frozenset())
+    def test_公網_IP_直連唔當_LAN(self):
+        self.assertFalse(is_direct_lan(self.factory.get('/', REMOTE_ADDR='8.8.8.8')))
+        self.assertTrue(is_direct_lan(self.factory.get('/', REMOTE_ADDR='172.16.5.20')))
+        self.assertTrue(is_direct_lan(self.factory.get('/', REMOTE_ADDR='127.0.0.1')))
+        self.assertFalse(is_direct_lan(self.factory.get('/', REMOTE_ADDR='')))
+
+
+class ClientNetTests(SimpleTestCase):
+    """限次數嘅單位：IPv4 逐個 IP，IPv6 成個 /64 當一個訪客。"""
+
+    @override_settings(TRUSTED_PROXIES=frozenset({'10.0.0.2'}), CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+    def test_IPv6_收埋做_64_IPv4_照舊(self):
+        def net(visitor):
+            return client_net(RequestFactory().get('/', REMOTE_ADDR='10.0.0.2', HTTP_CF_CONNECTING_IP=visitor))
+        self.assertEqual(net('8.8.8.8'), '8.8.8.8')
+        self.assertEqual(net('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1:2::/64')
+        self.assertEqual(net('2001:db8:1:2::1'), net('2001:db8:1:2:ffff:ffff:ffff:ffff'))
+        self.assertNotEqual(net('2001:db8:1:2::1'), net('2001:db8:1:3::1'))
+
+    @override_settings(TRUSTED_PROXIES=frozenset())
+    def test_壞咗嘅地址原樣交返(self):
+        self.assertEqual(client_net(RequestFactory().get('/', REMOTE_ADDR='not-an-ip')), 'not-an-ip')
+
+
+@override_settings(CACHES=_THROTTLE_CACHES, TRUSTED_PROXIES=frozenset({'10.0.0.2'}),
+                   CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+class LoginThrottleTests(SimpleTestCase):
+    """登入錯太多次就暫時鎖（web/login_throttle.py）。全程唔掂 DB：鎖住嗰陣去唔到驗密碼。"""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+        login_throttle._cache().clear()
+        self.addCleanup(login_throttle._cache().clear)
+
+    def _internet(self, ip='203.0.113.5'):
+        return self.factory.post('/accounts/login/', REMOTE_ADDR='10.0.0.2', HTTP_CF_CONNECTING_IP=ip)
+
+    def _lan(self, ip='10.0.0.9'):
+        return self.factory.post('/accounts/login/', REMOTE_ADDR=ip)
+
+    def test_IPv6_換地址都係同一個訪客(self):
+        t0 = 3_000_000.0
+        with self.assertLogs('web.login_throttle', 'WARNING'):
+            for i in range(login_throttle.IP_LIMIT):
+                login_throttle.record_failure(self._internet(f'2001:db8:1:2::{i + 1:x}'), f'user{i}', now=t0 + i)
+        self.assertGreater(login_throttle.locked_seconds(self._internet('2001:db8:1:2:ffff::9'), 'x', now=t0 + 60), 0)
+        self.assertEqual(login_throttle.locked_seconds(self._internet('2001:db8:1:3::1'), 'x', now=t0 + 60), 0)
+
+    def test_同一個_IP_錯夠次數就鎖_時間窗完就解(self):
+        t0 = 1_000_000.0
+        for i in range(login_throttle.IP_LIMIT - 1):
+            login_throttle.record_failure(self._internet(), f'user{i}', now=t0 + i)
+        self.assertEqual(login_throttle.locked_seconds(self._internet(), 'x', now=t0 + 60), 0)
+        with self.assertLogs('web.login_throttle', 'WARNING') as logs:
+            login_throttle.record_failure(self._internet(), 'last', now=t0 + 60)
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].ip, '203.0.113.5')
+        # 由第一次錯開始計 15 分鐘
+        self.assertEqual(login_throttle.locked_seconds(self._internet(), 'x', now=t0 + 61),
+                         login_throttle.IP_WINDOW - 61)
+        self.assertEqual(login_throttle.locked_seconds(self._internet('198.51.100.7'), 'x', now=t0 + 61), 0)
+        self.assertEqual(login_throttle.locked_seconds(
+            self._internet(), 'x', now=t0 + login_throttle.IP_WINDOW + 1), 0)
+
+    def test_換_IP_撞同一個用戶名都會鎖_但屋企直連唔受影響(self):
+        t0 = 2_000_000.0
+        with self.assertLogs('web.login_throttle', 'WARNING'):
+            for i in range(login_throttle.USER_LIMIT):
+                login_throttle.record_failure(self._internet(f'198.51.100.{i}'), ' Alice ', now=t0 + i)
+        fresh = self._internet('192.0.2.77')
+        self.assertGreater(login_throttle.locked_seconds(fresh, 'alice', now=t0 + 100), 0)
+        self.assertEqual(login_throttle.locked_seconds(fresh, 'someone-else', now=t0 + 100), 0)
+        self.assertEqual(login_throttle.locked_seconds(self._lan(), 'alice', now=t0 + 100), 0)
+        self.assertEqual(login_throttle.locked_seconds(
+            fresh, 'alice', now=t0 + login_throttle.USER_WINDOW + 1), 0)
+
+    def test_鎖住期間嘅嘗試唔計_成功登入會清數(self):
+        request = self._lan()
+        with self.assertLogs('web.login_throttle', 'WARNING'):
+            for _ in range(login_throttle.IP_LIMIT):
+                login_throttle.on_login_failed(None, {'username': 'alice'}, request=self._lan())
+        self.assertGreater(login_throttle.locked_seconds(request, 'alice'), 0)
+        with self.assertRaises(PermissionDenied):
+            login_throttle.LoginThrottleBackend().authenticate(request, username='alice', password='x')
+        self.assertGreater(request.login_throttle_wait, 0)
+        before = login_throttle._cache().get('ip:10.0.0.9')
+        login_throttle.on_login_failed(None, {'username': 'alice'}, request=request)   # 已鎖：唔計
+        self.assertEqual(login_throttle._cache().get('ip:10.0.0.9'), before)
+
+        class _User:
+            def get_username(self):
+                return 'alice'
+        login_throttle.on_logged_in(None, self._lan(), _User())
+        self.assertEqual(login_throttle.locked_seconds(self._lan(), 'alice'), 0)
+        self.assertIsNone(login_throttle.LoginThrottleBackend().authenticate(
+            self._lan(), username='alice', password='x'))
+
+    def test_登入表格話畀人知要等幾耐(self):
+        from django.utils import translation
+        with self.assertLogs('web.login_throttle', 'WARNING'):
+            for _ in range(login_throttle.IP_LIMIT):
+                login_throttle.record_failure(self._lan(), 'alice')
+        for form_class in (login_throttle.ThrottledAuthenticationForm,
+                           login_throttle.ThrottledAdminAuthenticationForm):
+            with self.subTest(form=form_class.__name__), translation.override('zh-hant'):
+                form = form_class(self._lan(), data={'username': 'alice', 'password': 'whatever'})
+                self.assertFalse(form.is_valid())   # 冇掂 DB：鎖住就去唔到 ModelBackend
+                self.assertEqual(form.non_field_errors(), ['登入失敗次數太多，請 15 分鐘後再試。'])
+
+    def test_unlock_login_指令即刻解鎖(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        with self.assertLogs('web.login_throttle', 'WARNING'):
+            for _ in range(login_throttle.IP_LIMIT):
+                login_throttle.record_failure(self._lan(), 'alice')
+        out = StringIO()
+        call_command('unlock_login', stdout=out)
+        self.assertEqual(json.loads(out.getvalue())['event'], 'login_unlocked')
+        self.assertEqual(login_throttle.locked_seconds(self._lan(), 'alice'), 0)
+
+
+class AuthSurfaceTests(SimpleTestCase):
+    """登入相關嘅入口收窄：冇 password reset、API 唔收 Basic auth。"""
+
+    def test_password_reset_四頁唔存在_登入同改密碼仲喺度(self):
+        from django.urls import Resolver404, resolve
+        for gone in ('/accounts/password_reset/', '/accounts/password_reset/done/',
+                     '/accounts/reset/MQ/abc-def/', '/accounts/reset/done/'):
+            with self.subTest(path=gone), self.assertRaises(Resolver404):
+                resolve(gone)
+        for path, name in (('/accounts/login/', 'login'), ('/accounts/logout/', 'logout'),
+                           ('/accounts/password_change/', 'password_change'),
+                           ('/accounts/password_change/done/', 'password_change_done')):
+            with self.subTest(path=path):
+                self.assertEqual(resolve(path).url_name, name)
+
+    def test_API_淨係認_session_Basic_auth_唔會驗密碼(self):
+        import base64
+        self.assertEqual(settings.REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'],
+                         ['rest_framework.authentication.SessionAuthentication'])
+        self.assertEqual(settings.AUTHENTICATION_BACKENDS[0], 'web.login_throttle.LoginThrottleBackend')
+        # 以前呢個 request 會攞 admin:guess 去查 DB 驗密碼（SimpleTestCase 之下會爆）；而家當冇登入
+        token = base64.b64encode(b'admin:guess').decode()
+        response = self.client.get('/api/me', HTTP_AUTHORIZATION=f'Basic {token}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'username': None})
+
+    def test_admin_登入頁用有提示嘅表格(self):
+        from django.contrib import admin
+
+        import planehistory.urls  # noqa: F401  （設定 admin.site.login_form 嘅地方）
+        self.assertIs(admin.site.login_form, login_throttle.ThrottledAdminAuthenticationForm)
+
+
+class SecureCookieMiddlewareTests(SimpleTestCase):
+    def _cookies(self, **extra):
+        def get_response(_request):
+            response = HttpResponse('ok')
+            response.set_cookie('sessionid', 'abc', httponly=True)
+            response.set_cookie('csrftoken', 'def')
+            return response
+        return SecureCookieMiddleware(get_response)(RequestFactory().get('/', **extra)).cookies
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=('HTTP_X_FORWARDED_PROTO', 'https'))
+    def test_https_嘅_cookie_加_Secure_http_照舊(self):
+        https = self._cookies(HTTP_X_FORWARDED_PROTO='https')
+        self.assertTrue(https['sessionid']['secure'])
+        self.assertTrue(https['csrftoken']['secure'])
+        self.assertTrue(https['sessionid']['httponly'])
+        for extra in ({}, {'HTTP_X_FORWARDED_PROTO': 'http'}):
+            with self.subTest(extra=extra):
+                http = self._cookies(**extra)
+                self.assertFalse(http['sessionid']['secure'])
+                self.assertFalse(http['csrftoken']['secure'])
+
+    def test_排喺_session_同_csrf_前面(self):
+        order = settings.MIDDLEWARE
+        mine = order.index('web.middleware.SecureCookieMiddleware')
+        self.assertLess(mine, order.index('django.contrib.sessions.middleware.SessionMiddleware'))
+        self.assertLess(mine, order.index('django.middleware.csrf.CsrfViewMiddleware'))
+
+
+_CF_HEADER = ('HTTP_CF_VISITOR', '{"scheme":"https"}')
+
+
+class ProxyHttpsRedirectMiddlewareTests(SimpleTestCase):
+    """經代理入嚟嘅 http 轉去 https；直連（冇代理 header）唔郁。"""
+
+    def _response(self, path='/stats/?x=1', **extra):
+        return ProxyHttpsRedirectMiddleware(lambda _r: HttpResponse('ok'))(RequestFactory().get(path, **extra))
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=_CF_HEADER, HTTPS_REDIRECT=True)
+    def test_代理話訪客用_http_就_301(self):
+        response = self._response(HTTP_CF_VISITOR='{"scheme":"http"}')
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response['Location'], 'https://testserver/stats/?x=1')
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=_CF_HEADER, HTTPS_REDIRECT=True)
+    def test_https_訪客同直連都照常(self):
+        self.assertEqual(self._response(HTTP_CF_VISITOR='{"scheme":"https"}').status_code, 200)
+        self.assertEqual(self._response().status_code, 200)                      # LAN / 本機直連
+        self.assertEqual(self._response(HTTP_X_FORWARDED_PROTO='http').status_code, 200)   # 唔係設定嗰個 header
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=_CF_HEADER, HTTPS_REDIRECT=False)
+    def test_預設關(self):
+        self.assertEqual(self._response(HTTP_CF_VISITOR='{"scheme":"http"}').status_code, 200)
+
+    def test_排喺最前_只後過_SecurityMiddleware(self):
+        self.assertEqual(settings.MIDDLEWARE.index('web.middleware.ProxyHttpsRedirectMiddleware'), 1)
+
+    @override_settings(SECURE_PROXY_SSL_HEADER=_CF_HEADER)
+    def test_CF_Visitor_可以做_is_secure_嘅依據(self):
+        factory = RequestFactory()
+        self.assertTrue(factory.get('/', HTTP_CF_VISITOR='{"scheme":"https"}').is_secure())
+        self.assertFalse(factory.get('/', HTTP_CF_VISITOR='{"scheme":"http"}').is_secure())
+        # Cloudflare 去源站嗰段係 http 嗰陣，源站代理嘅 X-Forwarded-Proto 永遠係 http，唔可以靠佢
+        self.assertFalse(factory.get('/', HTTP_X_FORWARDED_PROTO='https').is_secure())
+
+
+class JsonLogTests(SimpleTestCase):
+    """Django 嘅錯誤寫入 data/django-app.log，一行一個 JSON。"""
+
+    def test_格式(self):
+        import logging
+
+        from planehistory.jsonlog import JsonLineFormatter
+        request = RequestFactory().get('/api/today?day=secret-looking-value')
+        try:
+            raise ValueError('壞咗')
+        except ValueError:
+            import sys
+            record = logging.LogRecord('django.request', logging.ERROR, __file__, 1,
+                                       'Internal Server Error: %s', ('/api/today',), sys.exc_info())
+        record.request = request
+        record.status_code = 500
+        record.ip = '203.0.113.5'
+        record.not_serialisable = object()
+        line = JsonLineFormatter().format(record)
+        self.assertNotIn('\n', line)
+        entry = json.loads(line)
+        self.assertEqual(entry['level'], 'ERROR')
+        self.assertEqual(entry['logger'], 'django.request')
+        self.assertEqual(entry['message'], 'Internal Server Error: /api/today')
+        self.assertEqual((entry['method'], entry['path'], entry['status']), ('GET', '/api/today', 500))
+        self.assertEqual(entry['ip'], '203.0.113.5')
+        self.assertNotIn('not_serialisable', entry)
+        self.assertNotIn('secret-looking-value', line)      # query string 唔入 log
+        self.assertIn('ValueError: 壞咗', entry['traceback'])
+        self.assertTrue(entry['at'].endswith('+00:00'))
+
+    def test_settings_有接駁(self):
+        handler = settings.LOGGING['handlers']['app_file']
+        self.assertTrue(handler['filename'].endswith('data/django-app.log'))
+        self.assertEqual(settings.LOGGING['loggers']['django.request']['level'], 'ERROR')
+        self.assertIn('web', settings.LOGGING['loggers'])
