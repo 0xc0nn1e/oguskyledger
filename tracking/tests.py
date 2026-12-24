@@ -25,6 +25,7 @@ from unittest import mock
 from django.conf import settings
 from django.test import SimpleTestCase
 
+from src import gap_fill
 from tracking.management.commands import healthcheck_alert
 from tracking.services import maintenance, queries, stats_cache
 
@@ -1055,6 +1056,558 @@ class FailureStampTests(SimpleTestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1)
         self.assertRegex(r.stderr, r"\[20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\] manage.py no_such_command 失敗")
+
+
+def _chunk(*snapshots):
+    """假 chunk 檔：gzip 咗嘅 {"files": [{now, aircraft}, …]}，aircraft 係 tar1090 嘅精簡 array。"""
+    return gzip.compress(json.dumps({'files': [
+        {'now': now, 'messages': 1, 'aircraft': aircraft} for now, aircraft in snapshots]}).encode())
+
+
+class _FakeReceiver:
+    """假接收機：chunks.json + chunk 檔。地址、座標全部係假嘅。"""
+
+    BASE = 'http://receiver.test/tar1090/chunks/'
+
+    def __init__(self, files, listed=None):
+        self.files = files
+        self.listed = list(files) if listed is None else listed     # chunks.json 列出嚟嘅檔名
+        self.requests = []
+
+    def __call__(self, url):
+        self.requests.append(url)
+        assert url.startswith(self.BASE), url
+        name = url[len(self.BASE):]
+        if name == 'chunks.json':
+            return json.dumps({'chunks': self.listed[-3:], 'chunks_all': self.listed}).encode()
+        if name not in self.files:
+            raise gap_fill.GapFillError('HTTP 404', not_found=True)
+        return self.files[name]
+
+
+class _FakeDb:
+    """假 sightings_raw：table 入面每行 (seen_at, icao, flight, alt_baro, gs, track, lat, lon, raw_json)。"""
+
+    def __init__(self, live=()):
+        self.table = list(live)
+        self.inserted, self.commits, self.closed = [], 0, 0
+        self._result = []
+
+    def __call__(self):
+        return self
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, params=None):
+        if sql.startswith('SELECT 1'):
+            self._result = [(1,)] if any(params[0] <= r[0] <= params[1] for r in self.table) else []
+        elif sql.startswith('SELECT DISTINCT seen_at'):
+            self._result = [(v,) for v in sorted({r[0] for r in self.table if params[0] <= r[0] <= params[1]})]
+        elif sql.startswith('SELECT icao'):
+            self._result = [r[1:8] for r in self.table if r[0] == params[0] and '"gap_fill": true' not in r[8]]
+        else:
+            raise AssertionError(sql)
+
+    def fetchone(self):
+        return self._result[0] if self._result else None
+
+    def fetchall(self):
+        return list(self._result)
+
+    def executemany(self, sql, rows):
+        self.inserted.extend(rows)
+        self.table.extend((r[0], r[3], r[4], r[6], r[8], r[9], r[10], r[11], r[12]) for r in rows)
+
+    def commit(self):
+        self.commits += 1
+
+    def close(self):
+        self.closed += 1
+
+
+class GapFillTests(SimpleTestCase):
+    """`src/gap_fill.py`：由接收機嘅歷史快照補返 ingest 斷咗嗰幾分鐘。全部用假接收機、假 DB。"""
+
+    T0 = datetime(2026, 12, 24, 3, 0, 0, tzinfo=timezone.utc)
+    NOW = T0 + timedelta(seconds=3605)
+    CONFIG = {
+        'gap_fill': {'mode': 'fill'},
+        'source': {'name': 'tar1090-test', 'aircraft_json_url': 'http://receiver.test/tar1090/data/aircraft.json'},
+        'receiver': {'name': 'Test RX', 'lat': 12.34, 'lon': 45.67},
+    }
+    # [hex, alt, gs, track, lat, lon, seen_pos, type, flight, messages]
+    PLANE_A = ['86ec12', 36000, 451.5, 271.2, 12.50, 45.90, 0.4, 'adsb_icao', 'ANA123  ', 1200]
+    PLANE_B = ['~2ab3c4', 'ground', None, None, None, None, None, 'mode_s', None, 3]
+    # 正常嘅 log：120 → 303 秒漏咗兩輪（要補 180、240 秒），之後每分鐘一輪
+    CYCLES = (0, 61, 120, 303, *range(363, 3601, 60))
+
+    @staticmethod
+    def _fleet():
+        """六架機：自我檢查要同 DB 對夠數先算數。"""
+        return [[f'86ed{n:02x}', 30000 + n * 100, 400.0 + n, 90.0 + n, 12.4 + n / 100, 45.8 + n / 100, 0.5,
+                 'adsb_icao', f'JAL{n:03d} ', 500 + n] for n in range(6)]
+
+    def _name(self, sealed_s):
+        return f'chunk_{int(self.T0.timestamp() + sealed_s) * 1000}.gz'      # tar1090：封口時間，毫秒
+
+    def _receiver(self, **changes):
+        base = self.T0.timestamp()
+        files = {
+            self._name(240): _chunk(*[(base + s, [self.PLANE_A, self.PLANE_B]) for s in range(0, 240, 8)]),
+            self._name(480): _chunk(*[(base + s, [self.PLANE_A]) for s in range(240, 480, 8)]),
+            self._name(3600): _chunk(*[(base + s, self._fleet()) for s in range(3360, 3600, 8)]),
+            'current_large.gz': _chunk(),
+            'current_small.gz': _chunk(),
+        }
+        files.update(changes)
+        return _FakeReceiver(files)
+
+    def _live(self, swap=False):
+        """正常 ingest 寫落 DB 嘅 row：同最新嗰個 chunk 同一段時間，每分鐘一輪，數值差少少。"""
+        rows = []
+        for s in range(3362, 3600, 60):
+            seen_at = gap_fill.iso(self.T0 + timedelta(seconds=s))
+            for a in self._fleet():
+                gs, track = (a[3], a[2]) if swap else (a[2], a[3])
+                rows.append((seen_at, a[0], a[8].strip(), a[1] + 50.0, gs + 2, track + 1, a[4] + 0.001,
+                             a[5] + 0.001, '{}'))
+        return rows
+
+    def _log(self, directory, *offsets_s, extra=()):
+        lines = [json.dumps({'seen_at': (self.T0 + timedelta(seconds=s)).isoformat(), 'receiver': 'x',
+                             'fetched_aircraft': 3, 'inserted_rows': 3, 'skipped_stale': 0})
+                 for s in offsets_s or self.CYCLES]
+        path = Path(directory) / 'django-ingest.log'
+        path.write_text('\n'.join([*lines, *extra]) + '\n')
+        return path
+
+    def _run(self, directory, receiver, db=None, mode='fill', now=None, clock=None):
+        printed = []
+        summary = gap_fill.run(
+            {**self.CONFIG, 'gap_fill': {'mode': mode}}, now=now or self.NOW, fetch=receiver, connect_db=db,
+            log_path=Path(directory) / 'django-ingest.log', state_path=Path(directory) / 'state.json',
+            clock=clock or (lambda: 0.0), out=lambda line, flush=False: printed.append(json.loads(line)))
+        return summary, printed
+
+    def _state(self, directory):
+        return gap_fill.load_state(Path(directory) / 'state.json')
+
+    # ---- 搵缺口
+
+    def test_由_log_搵漏咗嘅分鐘_冇_row_嘅輪唔當缺口(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 正常 60 秒一輪；120→303 漏咗兩輪；303→429 漏咗一輪（126 秒）；0 row 嗰輪照計係成功
+            log = self._log(d, 0, 61, 120, 303, 429, 490, extra=[
+                '{"enriched": 0, "at": "2026-12-24T03:01:00+00:00"}', '唔係 JSON',
+                '{"seen_at": "壞", "inserted_rows": 1}',
+                '{"event": "gap_fill", "at": "2026-12-24T03:20:00.000000+00:00", "rows": 5}'])
+            cycles = gap_fill.read_cycles(gap_fill.tail_lines(log))
+            self.assertEqual(len(cycles), 6)
+            targets = gap_fill.find_targets(cycles, self.NOW)
+            self.assertEqual([int((t - self.T0).total_seconds()) for t in targets], [180, 240, 363])
+            # 超過 8 小時嘅唔使試：接收機都冇晒
+            self.assertEqual(gap_fill.find_targets(cycles, self.NOW + timedelta(hours=8)), [])
+            self.assertEqual(gap_fill.find_targets([], self.NOW), [])
+            # 正常上落（實測 55–80 秒）唔當缺口
+            steady = [self.T0 + timedelta(seconds=s) for s in (0, 58, 137, 199, 262)]
+            self.assertEqual(gap_fill.find_targets(steady, self.NOW), [])
+
+    def test_chunk_檔名係封口時間毫秒_揀_chunk_前後各攞多一個_檔名要乾淨(self):
+        self.assertEqual(gap_fill.chunk_epoch('chunk_1000000480123.gz'), 1000000480.123)
+        self.assertEqual(gap_fill.chunk_epoch('chunk_1000000480.gz'), 1000000480.0)       # 淨係得秒都得
+        for name in ('current_large.gz', 'chunk_.gz', 'chunk_12ab.gz', 'chunk_1000000480123.zst'):
+            self.assertIsNone(gap_fill.chunk_epoch(name))
+        stamped = [f'chunk_{(1000000000 + s) * 1000}.gz' for s in (0, 480, 960, 1440)]
+        names = gap_fill.chunk_names({'chunks_all': [
+            *stamped, 'current_large.gz', '../etc/passwd', 'http://evil.test/x.gz', 'a/b.gz', '..', 5]})
+        self.assertEqual(names, [*stamped, 'current_large.gz'])
+        # 500–600 秒喺封口時間 960 嗰個 chunk 入面；前面攞多一個
+        self.assertEqual(gap_fill.pick_chunks(names, 1000000500, 1000000600), [*stamped[1:3], 'current_large.gz'])
+        self.assertEqual(gap_fill.pick_chunks(names, 1000000500, 1000001000), [*stamped[1:4], 'current_large.gz'])
+        self.assertEqual(gap_fill.pick_chunks(names, 100, 200), [stamped[0], 'current_large.gz'])
+        self.assertEqual(gap_fill.pick_chunks(names, 2000000000, 2000000060), [stamped[3], 'current_large.gz'])
+        self.assertEqual(gap_fill.pick_chunks(['x.gz', 'y.gz'], 0, 1), ['x.gz', 'y.gz'])     # 冇時間：全部攞
+        self.assertEqual(gap_fill.chunk_names({'chunks': ['chunk_1.gz']}), ['chunk_1.gz'])    # 冇 chunks_all
+        with self.assertRaises(gap_fill.GapFillError):
+            gap_fill.chunk_names(['唔係 object'])
+
+    def test_解壓_幾個_member_同補零都得_太大就停(self):
+        self.assertEqual(gap_fill.load_json(gzip.compress(b'{"files"') + gzip.compress(b': []}')), {'files': []})
+        self.assertEqual(gap_fill.load_json(gzip.compress(b'{"a": 1}') + b'\0' * 32), {'a': 1})
+        self.assertEqual(gap_fill.load_json(b'{"a": 2}'), {'a': 2})                  # 冇壓過都得
+        with mock.patch.object(gap_fill, 'MAX_UNPACKED_BYTES', 1000):
+            with self.assertRaisesRegex(gap_fill.GapFillError, '太大'):
+                gap_fill.load_json(gzip.compress(b'[' + b'1,' * 5000 + b'1]'))
+        for broken in (b'\x1f\x8b broken', gzip.compress(b'{"a": 1}')[:-12], gzip.compress(b'<html>'), b'\xff\xfe'):
+            with self.assertRaises(gap_fill.GapFillError):
+                gap_fill.load_json(broken)
+        with self.assertRaisesRegex(gap_fill.GapFillError, 'files'):
+            gap_fill.parse_chunk(gzip.compress(b'{"now": 1, "aircraft": []}'))
+        self.assertEqual(gap_fill.parse_chunk(_chunk((30.0, ['x']), (10, []), ('壞', []), (20.5, None))),
+                         [(10.0, []), (30.0, ['x'])])
+
+    def test_快照入面一架機變_row_規則同_ingest_一樣(self):
+        seen_at = '2026-12-24T03:00:08.000000+00:00'
+        row = gap_fill.make_row(seen_at, gap_fill.aircraft_fields(self.PLANE_A), 'Test RX', 'tar1090-test')
+        self.assertEqual(row[:6], (seen_at, 'Test RX', 'tar1090-test', '86ec12', 'ANA123', None))
+        self.assertEqual(row[6:12], (36000, None, 451.5, 271.2, 12.50, 45.90))
+        raw = json.loads(row[12])
+        self.assertEqual((raw['gap_fill'], raw['flight'], raw['messages'], raw['type']), (True, 'ANA123  ', 1200, 'adsb_icao'))
+        self.assertNotIn('gap_fill_age', raw)
+        ground = gap_fill.make_row(seen_at, gap_fill.aircraft_fields(self.PLANE_B), 'r', 's', age=16.04)
+        self.assertEqual(ground[3:12], ('~2ab3c4', None, None, None, None, None, None, None, None))
+        self.assertEqual(json.loads(ground[12]), {'hex': '~2ab3c4', 'alt_baro': 'ground', 'type': 'mode_s',
+                                                  'messages': 3, 'gap_fill': True, 'gap_fill_age': 16.0})
+        glitch = gap_fill.make_row(seen_at, gap_fill.aircraft_fields(['abc123', 101500, 1328, 90, 12.4, 45.7]), 'r', 's')
+        self.assertEqual(glitch[6:10], (None, None, None, 90))               # glitch 高度 / 速度存 NULL
+        self.assertEqual(json.loads(glitch[12])['alt_baro'], 101500)         # raw_json 照存原值
+        # 冇精簡過嘅快照（dict）都得；太耐冇訊息嘅唔寫
+        full = gap_fill.make_row(seen_at, {'hex': 'DEF456 ', 'flight': 'JAL1', 'category': 'A3', 'alt_geom': 5100}, 'r', 's')
+        self.assertEqual((full[3], full[4], full[5], full[7]), ('def456', 'JAL1', 'A3', 5100))
+        self.assertIsNone(gap_fill.make_row(seen_at, {'hex': 'old001', 'seen': 500}, 'r', 's'))
+        self.assertIsNone(gap_fill.make_row(seen_at, {'flight': 'NOHEX'}, 'r', 's'))
+        self.assertIsNone(gap_fill.aircraft_fields(['short', 1]))
+        self.assertIsNone(gap_fill.aircraft_fields('junk'))
+
+    def test_一個目標夾埋之前_55_秒嘅快照_每架機攞最新嗰次(self):
+        base = self.T0.timestamp()
+        moved = [*self.PLANE_A[:4], 12.60, 46.00, *self.PLANE_A[6:]]
+        plane_c = ['86ec99', 5000, 180, 10, 12.3, 45.6, 1, 'adsb_icao', 'ADO55', 40]
+        snapshots = [
+            (base + 60, [plane_c, self.PLANE_B]),       # 太舊：120 - 60 = 60 秒前，唔用
+            (base + 68, [self.PLANE_A, self.PLANE_B]),
+            (base + 100, [moved]),
+            (base + 116, [plane_c]),
+            (base + 124, [self.PLANE_B]),               # 目標之後：唔用
+        ]
+        target = gap_fill.Target(self.T0 + timedelta(seconds=120))
+        later = gap_fill.Target(self.T0 + timedelta(seconds=180))
+        gap_fill.feed_targets([target, later], snapshots, (12.34, 45.67))
+        self.assertTrue(target.usable)
+        self.assertEqual((target.used, target.bad, target.anchor), (3, 0, base + 116))
+        rows = {r[3]: r for r in target.rows('Test RX', 'tar1090-test')}
+        self.assertEqual(sorted(rows), ['86ec12', '86ec99', '~2ab3c4'])
+        self.assertEqual({r[0] for r in rows.values()}, {'2026-12-24T03:01:56.000000+00:00'})
+        self.assertEqual(rows['86ec12'][10:12], (12.60, 46.00))                      # 攞最新嗰次嘅位置
+        self.assertEqual(json.loads(rows['86ec12'][12])['gap_fill_age'], 16.0)
+        self.assertEqual(json.loads(rows['~2ab3c4'][12])['gap_fill_age'], 48.0)
+        self.assertNotIn('gap_fill_age', json.loads(rows['86ec99'][12]))
+        # 下一個目標（180 秒）淨係得 124 秒嗰個快照：最新嘅都係 56 秒前 → 超出視窗，唔用
+        self.assertEqual((later.used, later.usable), (0, False))
+        stale = gap_fill.Target(self.T0 + timedelta(seconds=160))
+        gap_fill.feed_targets([stale], snapshots)
+        self.assertEqual((stale.used, stale.anchor, stale.usable), (2, base + 124, False))    # 最新嗰個係 36 秒前
+
+    def test_欄位對錯位就唔收(self):
+        rx = (12.34, 45.67)
+        self.assertTrue(gap_fill.fields_plausible([self.PLANE_A, self.PLANE_B], rx))
+        self.assertTrue(gap_fill.fields_plausible([], rx))
+        swapped = ['86ec12', 36000, 451.5, 271.2, 45.90, 12.50, 0.4, 'adsb_icao', 'ANA123', 1]   # 經緯度對調
+        self.assertFalse(gap_fill.fields_plausible([swapped], rx))           # 離接收機幾千 km
+        self.assertTrue(gap_fill.fields_plausible([swapped], None))          # 冇接收機座標：淨係查範圍 / 類型
+        shifted = ['86ec12', 'ANA123', 36000, 451.5, 271.2, 12.5, 45.9]      # 多咗一格：高度嗰格變咗字
+        self.assertFalse(gap_fill.fields_plausible([shifted], rx))
+        for bad in (['唔係hex', 1, 2, 3, 12.5, 45.9], ['86ec12', 1, 'x', 3, 12.5, 45.9], ['86ec12', 1, 2, 3, 95, 45.9],
+                    ['86ec12', 1, 2, 3, 12.5, None], ['86ec12', 1, 2, 3, 12.5, 45.9, 0, 't', 7], 'junk', ['a', 'b']):
+            self.assertFalse(gap_fill.fields_plausible([self.PLANE_A, bad], rx), bad)
+        target = gap_fill.Target(self.T0)
+        target.add(self.T0.timestamp() - 4, [shifted], rx)
+        self.assertEqual((target.bad, target.used, target.usable), (1, 0, False))
+
+    # ---- 成個流程
+
+    def test_補返漏咗嘅分鐘_之後唔會重複補(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            receiver, db = self._receiver(), _FakeDb(self._live())
+            summary, printed = self._run(d, receiver, db)
+            self.assertEqual([p['event'] for p in printed], ['gap_fill_selftest', 'gap_fill'])
+            test = printed[0]
+            self.assertEqual((test['ok'], test['crosschecked'], test['entry_shapes']), (True, True, ['array[10]']))
+            self.assertEqual(test['crosscheck'], {'compared': 24, 'flight': '24/24', 'alt_baro': '24/24',
+                                                  'gs': '24/24', 'track': '24/24', 'lat': '24/24', 'lon': '24/24',
+                                                  # 頭一輪之前唔夠 55 秒快照，淨係比後面三輪
+                                                  'live_rows': 18, 'union_rows': 18, 'union_common': 18})
+            self.assertEqual((test['chunks'], test['snapshots'], test['interval_s'], test['name_minus_last_s']),
+                             (3, 30, 8.0, 8.0))
+            self.assertEqual((summary['targets'], summary['filled'], summary['rows'], summary['pending']), (2, 2, 4, 0))
+            self.assertNotIn('blocked', summary)
+            # 目標 180 秒 → 用到 176 秒為止嘅快照；目標 240 秒 → 第二個 chunk 嘅 240 秒快照
+            self.assertEqual(sorted({r[0] for r in db.inserted}), [
+                '2026-12-24T03:02:56.000000+00:00', '2026-12-24T03:04:00.000000+00:00'])
+            ages = {(r[0][14:19], r[3]): json.loads(r[12]).get('gap_fill_age') for r in db.inserted}
+            self.assertEqual(ages, {('02:56', '86ec12'): None, ('02:56', '~2ab3c4'): None,
+                                    ('04:00', '86ec12'): None, ('04:00', '~2ab3c4'): 8.0})
+            self.assertEqual({r[1:3] for r in db.inserted}, {('Test RX', 'tar1090-test')})
+            self.assertEqual((db.commits, db.closed), (2, 1))
+            # 唔使下載成 8 個鐘：目標附近嗰兩個 chunk + 未封口嗰兩個；自我檢查讀最新嗰個
+            self.assertEqual(sorted(u.rsplit('/', 1)[1] for u in receiver.requests), sorted([
+                'chunks.json', self._name(3600), self._name(240), self._name(480), 'current_large.gz',
+                'current_small.gz']))
+            for line in printed:
+                self.assertNotIn('receiver.test', json.dumps(line))
+                self.assertNotIn('12.34', json.dumps(line))
+            self.assertEqual(sorted(self._state(d)['done'].values()), ['filled', 'filled'])
+            # 下一輪：log 入面個缺口仲喺度，但 state 記低咗 → 完全唔掂接收機
+            again = self._receiver()
+            self.assertIsNone(self._run(d, again, db, now=self.NOW + timedelta(seconds=60))[0])
+            self.assertEqual(again.requests, [])
+            # state 唔見咗（例如手動刪）：DB 入面已經有嗰分鐘嘅 raw → 唔會補多次
+            (Path(d) / 'state.json').unlink()
+            summary, _ = self._run(d, self._receiver(), db, now=self.NOW + timedelta(seconds=120))
+            self.assertEqual((summary['existing'], summary['filled'], len(db.inserted)), (2, 0, 4))
+
+    def test_dry_run_唔寫_DB_轉做_fill_先真係補(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            db = _FakeDb(self._live())
+            summary, printed = self._run(d, self._receiver(), db, mode='dry-run')
+            self.assertEqual((summary['mode'], summary['filled'], summary['rows']), ('dry-run', 2, 4))
+            self.assertEqual(summary['detail'], [
+                {'target': '2026-12-24T03:03:00.000000+00:00', 'seen_at': '2026-12-24T03:02:56.000000+00:00',
+                 'snapshots': 7, 'rows': 2, 'result': 'filled'},
+                {'target': '2026-12-24T03:04:00.000000+00:00', 'seen_at': '2026-12-24T03:04:00.000000+00:00',
+                 'snapshots': 7, 'rows': 2, 'result': 'filled'}])
+            self.assertEqual((db.inserted, db.commits), ([], 0))
+            later = self.NOW + timedelta(seconds=60)
+            self.assertIsNone(self._run(d, self._receiver(), db, mode='dry-run', now=later)[0])   # 唔會每分鐘重做
+            summary, _ = self._run(d, self._receiver(), db, now=later)                             # 轉做 fill
+            self.assertEqual((summary['filled'], len(db.inserted)), (2, 4))
+
+    def test_預設關_乜都唔做(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            receiver = self._receiver()
+            for mode in (None, 'off', '亂寫'):
+                self.assertIsNone(self._run(d, receiver, _FakeDb(), mode=mode)[0])
+            self.assertIsNone(gap_fill.run({}, now=self.NOW, fetch=receiver, state_path=Path(d) / 'state.json',
+                                           log_path=Path(d) / 'django-ingest.log'))
+            self.assertEqual(receiver.requests, [])
+            self.assertFalse((Path(d) / 'state.json').exists())
+
+    def test_已經有_raw_嘅分鐘唔補_接收機都冇嘅記低唔再試(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 第二個缺口（1203 → 1390 秒）冇 chunk 蓋到：接收機嗰陣都冇資料
+            self._log(d, 0, 61, 120, 303, *range(363, 1204, 60), *range(1390, 3601, 60))
+            near = gap_fill.iso(self.T0 + timedelta(seconds=185))
+            db = _FakeDb([*self._live(), (near, '86ec12', 'ANA123', 36000.0, 450.0, 270.0, 12.5, 45.9, '{}')])
+            summary, _ = self._run(d, self._receiver(), db)
+            self.assertEqual((summary['targets'], summary['existing'], summary['filled'], summary['missing']),
+                             (4, 1, 1, 2))
+            self.assertEqual({r[0] for r in db.inserted}, {'2026-12-24T03:04:00.000000+00:00'})
+            state = self._state(d)
+            self.assertEqual(sorted(state['done'].values()), ['existing', 'filled', 'missing', 'missing'])
+            self.assertNotIn('pending_days', state)
+
+    def test_chunk_讀唔到就成個目標留返下一輪_唔好補一半(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            db = _FakeDb(self._live())
+            # 兩個目標都要用第一個 chunk（240 秒嗰個目標要佢最尾幾個快照）
+            summary, printed = self._run(d, self._receiver(**{self._name(240): b'\x1f\x8b broken gzip'}), db)
+            self.assertEqual((summary['errors'], summary['filled'], summary['missing'], summary['pending']), (1, 0, 0, 2))
+            self.assertEqual(db.inserted, [])
+            state_path = Path(d) / 'state.json'
+            self.assertEqual(self._state(d)['pending_days'], ['2026-12-24'])
+            self.assertEqual(gap_fill.days_waiting_fill(self.NOW, state_path), {date(2026, 12, 24)})
+            # state 太舊就唔再擋住 raw 存檔
+            self.assertEqual(gap_fill.days_waiting_fill(self.NOW + timedelta(hours=10), state_path), set())
+            # 原地踏步：同一個狀況 15 分鐘內唔再印
+            summary, printed = self._run(d, self._receiver(**{self._name(240): b'\x1f\x8b broken gzip'}), db,
+                                         now=self.NOW + timedelta(seconds=60))
+            self.assertEqual((summary['pending'], printed), (2, []))
+            # 之後讀得返：補齊，唔再擋存檔
+            summary, printed = self._run(d, self._receiver(), db, now=self.NOW + timedelta(seconds=120))
+            self.assertEqual((summary['filled'], summary['pending'], len(db.inserted), len(printed)), (2, 0, 4, 1))
+            self.assertEqual(gap_fill.days_waiting_fill(self.NOW, state_path), set())
+
+    def test_時間預算用晒就停手_下一輪繼續(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            db = _FakeDb(self._live())
+            summary, _ = self._run(d, self._receiver(), db, clock=lambda: 99.0 if db.commits else 0.0)   # 寫完第一個就超時
+            self.assertEqual((summary['filled'], summary['pending']), (1, 1))
+            summary, _ = self._run(d, self._receiver(), db, now=self.NOW + timedelta(seconds=60))
+            self.assertEqual((summary['targets'], summary['filled'], len(db.inserted)), (1, 1, 4))
+
+    def test_接收機已經輪走咗嘅_chunk_當冇資料_唔係錯誤(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            receiver = self._receiver()
+            del receiver.files[self._name(240)]          # chunks.json 仲列住，但檔案已經刪咗（404）
+            db = _FakeDb(self._live())
+            summary, _ = self._run(d, receiver, db)
+            self.assertEqual((summary['errors'], summary['missing'], summary['filled'], summary['pending']), (0, 1, 1, 0))
+            self.assertEqual([(r[0][14:19], r[3]) for r in db.inserted], [('04:00', '86ec12')])
+
+    def test_格式變咗_fill_唔寫入_連續失敗先警報_之後慢慢試(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            base = self.T0.timestamp()
+            weird = ['86ec12', 'ANA123', 36000, 451.5, 271.2, 12.5, 45.9]       # 接收機升級後多咗一格
+            files = {self._name(s + 240): _chunk(*[(base + t, [weird]) for t in range(s, s + 240, 8)])
+                     for s in (0, 240, 3360)}
+            db = _FakeDb(self._live())
+            printed_all = []
+            for n in range(1, gap_fill.SELFTEST_ALERT_FAILS + 3):
+                receiver = _FakeReceiver(dict(files))
+                summary, printed = self._run(d, receiver, db, now=self.NOW + timedelta(seconds=60 * n))
+                printed_all += printed
+                self.assertEqual((summary['filled'], summary['pending'], db.inserted), (0, 2, []))
+                self.assertIn('自我檢查未過', summary['blocked'])
+                state = self._state(d)
+                fails = min(n, gap_fill.SELFTEST_ALERT_FAILS)       # 夠數之後隔 15 分鐘先再試
+                self.assertEqual((state['selftest']['ok'], state['selftest']['fails']), (False, fails))
+                self.assertEqual(gap_fill.selftest_problem(state) is not None, n >= gap_fill.SELFTEST_ALERT_FAILS)
+                self.assertEqual(state['pending_days'], ['2026-12-24'])
+            problem = gap_fill.selftest_problem(state)
+            self.assertIn('格式唔啱', problem)
+            self.assertNotIn('receiver.test', problem)
+            # 唔會每分鐘洗版：自我檢查印第 1 次同夠數嗰次，「補唔到」印一次
+            self.assertEqual([p['event'] for p in printed_all], ['gap_fill_selftest', 'gap_fill', 'gap_fill_selftest'])
+            # 15 分鐘後再試；接收機修好咗就即刻補
+            summary, _ = self._run(d, self._receiver(), db, now=self.NOW + timedelta(minutes=25))
+            self.assertEqual((summary['filled'], self._state(d)['selftest']['ok']), (2, True))
+            self.assertIsNone(gap_fill.selftest_problem(self._state(d)))
+
+    def test_未同_DB_對過數_fill_唔寫入_對唔上就當格式錯(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            # DB 冇同一段時間嘅 row：對唔到數 → 自我檢查算過，但未有憑據，fill 唔寫
+            db = _FakeDb()
+            summary, printed = self._run(d, self._receiver(), db)
+            self.assertEqual((printed[0]['ok'], printed[0]['crosschecked'], printed[0]['crosscheck']), (True, False, None))
+            self.assertEqual((summary['filled'], summary['pending'], db.inserted), (0, 2, []))
+            self.assertIn('未同 DB 對過數', summary['blocked'])
+            self.assertFalse(gap_fill.can_fill(self._state(d)))
+            self.assertIsNone(gap_fill.selftest_problem(self._state(d)))
+            # dry-run 照樣講會補乜
+            self.assertEqual(self._run(d, self._receiver(), db, mode='dry-run')[0]['filled'], 2)
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            # DB 嘅速度 / 航向同快照調轉咗（即係 array 嗰兩格對錯）：經緯度睇唔出，要靠對數
+            db = _FakeDb(self._live(swap=True))
+            summary, printed = self._run(d, self._receiver(), db)
+            self.assertEqual((printed[0]['ok'], printed[0]['crosscheck']['gs'], printed[0]['crosscheck']['lat']),
+                             (False, '0/24', '24/24'))
+            self.assertIn('對唔上', printed[0]['error'])
+            self.assertEqual((summary['filled'], db.inserted), (0, []))
+
+    def test_對數_數據太少唔下結論_補返嚟嘅_row_唔攞嚟對(self):
+        base = self.T0.timestamp()
+        snapshots = [(base + s, self._fleet()) for s in range(3360, 3600, 8)]
+        full = gap_fill.crosscheck(snapshots, _FakeDb(self._live()))
+        self.assertIs(gap_fill.crosscheck_verdict(full), True)
+        few = gap_fill.crosscheck(snapshots, _FakeDb(self._live()[:6]))
+        self.assertEqual(few['compared'], 6)
+        self.assertIsNone(gap_fill.crosscheck_verdict(few))
+        self.assertIsNone(gap_fill.crosscheck(snapshots, _FakeDb()))
+        self.assertIsNone(gap_fill.crosscheck([], _FakeDb(self._live())))
+        self.assertIsNone(gap_fill.crosscheck_verdict(None))
+        # 正常 ingest 同快照差太遠（> 5 秒）嗰輪唔比
+        sparse = [(base + s, self._fleet()) for s in (3392, 3452, 3512, 3572)]       # 每個都同正常嗰輪差 30 秒
+        self.assertIsNone(gap_fill.crosscheck(sparse, _FakeDb(self._live())))
+        filled = [(r[0], *r[1:8], '{"hex": "x", "gap_fill": true}') for r in self._live()]
+        self.assertIsNone(gap_fill.crosscheck(snapshots, _FakeDb(filled)))
+        # 轉彎中：航向 359 同 2 度係差 3 度，唔係 357
+        self.assertTrue(gap_fill._close('track', 359.0, 2.0))
+        self.assertFalse(gap_fill._close('track', 90.0, 130.0))
+        self.assertTrue(gap_fill._close('flight', 'ANA123', 'ANA123 '))
+
+    def test_冇飛機嘅夜晚_自我檢查唔下結論_唔當失敗(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d, 0, 60, 120)                      # 冇缺口
+            base = self.T0.timestamp()
+            empty = _FakeReceiver({self._name(s): _chunk(*[(base + t, []) for t in range(s - 240, s, 8)])
+                                   for s in (3120, 3360, 3600)})
+            summary, printed = self._run(d, empty, _FakeDb())
+            self.assertEqual((printed[0]['ok'], summary['targets']), (None, 0))
+            self.assertIn('冇飛機', printed[0]['note'])
+            state = self._state(d)
+            self.assertNotIn('ok', state['selftest'])
+            self.assertIsNone(gap_fill.selftest_problem(state))
+            # 15 分鐘內唔再試；之後再試都唔重複印同一句
+            self.assertIsNone(self._run(d, empty, _FakeDb(), now=self.NOW + timedelta(minutes=5))[0])
+            self.assertEqual(len(empty.requests), 4)
+            _, printed = self._run(d, empty, _FakeDb(), now=self.NOW + timedelta(minutes=16))
+            self.assertEqual((len(empty.requests), printed), (8, []))
+            # 之前過咗嘅結論唔會俾「判斷唔到」洗走
+            good = self._receiver()
+            self._run(d, good, _FakeDb(self._live()), now=self.NOW + timedelta(minutes=40))
+            self.assertTrue(gap_fill.can_fill(self._state(d)))
+            self._run(d, empty, _FakeDb(), now=self.NOW + timedelta(days=1))
+            self.assertTrue(gap_fill.can_fill(self._state(d)))
+
+    def test_自我檢查每日一次_成功之後同一日唔再做(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d, 0, 60, 120)
+            receiver, db = self._receiver(), _FakeDb(self._live())
+            self._run(d, receiver, db)
+            self.assertEqual(len(receiver.requests), 2)                  # chunks.json + 最新嗰個 chunk
+            self.assertIsNone(self._run(d, receiver, db, now=self.NOW + timedelta(hours=5))[0])
+            self.assertEqual(len(receiver.requests), 2)
+            self._run(d, receiver, db, now=self.NOW + timedelta(days=1))
+            self.assertEqual(len(receiver.requests), 4)
+
+    def test_index_讀唔到_印一行_唔帶地址_缺口留返之後補(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+
+            def broken(url):
+                raise gap_fill.GapFillError('HTTP 503')
+
+            summary, printed = self._run(d, broken, _FakeDb())
+            self.assertEqual([p['event'] for p in printed], ['gap_fill_selftest', 'gap_fill'])
+            self.assertEqual((printed[0]['error'], printed[1]['blocked']), ('chunks.json：HTTP 503',) * 2)
+            self.assertEqual((summary['pending'], self._state(d)['pending_days']), (2, ['2026-12-24']))
+            self.assertNotIn('receiver.test', json.dumps(printed))
+        with self.assertRaisesRegex(gap_fill.GapFillError, 'aircraft.json'):
+            gap_fill.chunk_base('http://receiver.test/aircraft.json')
+
+    def test_http_錯誤訊息唔帶地址(self):
+        import urllib.error
+        url = 'http://receiver.test/tar1090/chunks/chunks.json'
+        cases = [(urllib.error.HTTPError(url, 404, 'Not Found', None, None), 'HTTP 404', True),
+                 (urllib.error.HTTPError(url, 503, 'x', None, None), 'HTTP 503', False),
+                 (urllib.error.URLError(f'no route to {url}'), 'URLError', False),
+                 (TimeoutError(url), 'TimeoutError', False)]
+        for error, message, not_found in cases:
+            with mock.patch.object(gap_fill.urllib.request, 'urlopen', side_effect=error):
+                with self.assertRaises(gap_fill.GapFillError) as caught:
+                    gap_fill.http_get(url)
+            self.assertEqual((str(caught.exception), caught.exception.not_found), (message, not_found))
+
+    def test_healthcheck_嗰一行(self):
+        off = gap_fill.status_line({}, gap_fill.load_state('/nonexistent/state.json'))
+        self.assertEqual(off, '補缺口: 未開（config gap_fill.mode）')
+        with tempfile.TemporaryDirectory() as d:
+            self._log(d)
+            self._run(d, self._receiver(), _FakeDb(self._live()))
+            line = gap_fill.status_line({'gap_fill': {'mode': 'fill'}}, self._state(d))
+            self.assertEqual(line, '補缺口: OK fill，自我檢查 OK（2026-12-24）；近 8 小時：補咗 2（每項 = 一分鐘）')
+        fresh = gap_fill.status_line({'gap_fill': {'mode': 'fill'}}, gap_fill.load_state('/nonexistent/state.json'))
+        self.assertIn('自我檢查未有結論，未同 DB 對過數所以暫時唔寫入；近 8 小時：冇缺口', fresh)
+        failing = {'done': {}, 'selftest': {'ok': False, 'fails': 9, 'error': 'chunks.json：HTTP 404'},
+                   'pending_days': ['2026-12-24']}
+        line = gap_fill.status_line({'gap_fill': {'mode': 'dry-run'}}, failing)
+        self.assertEqual(line, '補缺口: 警告 dry-run，自我檢查失敗 9 次：chunks.json：HTTP 404；近 8 小時：冇缺口'
+                               '（每項 = 一分鐘），等緊補 1 日')
+
+    def test_砌_chunks_路徑(self):
+        self.assertEqual(gap_fill.chunk_base('http://receiver.test/tar1090/data/aircraft.json'),
+                         'http://receiver.test/tar1090/chunks/')
+        for bad in (None, '', 'http://receiver.test/aircraft.json'):
+            with self.assertRaises(gap_fill.GapFillError):
+                gap_fill.chunk_base(bad)
+
+    def test_pipeline_次序_補缺口喺_ingest_之後_砌_pass_同存檔之前(self):
+        from tracking.management.commands import ingest_pipeline
+        steps = {step[0]: (i, step[3]) for i, step in enumerate(ingest_pipeline.PIPELINE)}
+        self.assertEqual(steps['gap_fill.py'][0], steps['ingest.py'][0] + 1)
+        self.assertLess(steps['gap_fill.py'][0], steps['build_passes.py'][0])
+        self.assertLess(steps['gap_fill.py'][0], steps['archive_raw.py'][0])
+        self.assertTrue(steps['gap_fill.py'][1])            # 容錯：補唔到唔可以拖冧 ingest
 
 
 class VrsRoutesTests(SimpleTestCase):

@@ -29,6 +29,9 @@ from tracking.services.runner import run_script
 
 PIPELINE = [
     ('ingest.py', ['--once'], 30, False),                  # script, args, timeout, lenient
+    # 容錯：由接收機嘅歷史快照補返斷咗嗰幾分鐘（config gap_fill.mode，預設關）。要喺 build_passes 同
+    # archive_raw 之前：補咗嘅 raw 同一輪入 pass、入存檔。
+    ('gap_fill.py', None, 45, True),
     ('enrich_registry.py', None, 60, False),
     ('backfill_reg_browser.py', None, 180, True),          # 容錯
     ('enrich_operator.py', None, 60, False),

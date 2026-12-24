@@ -43,6 +43,9 @@
   "fr24": {
     "enabled": false
   },
+  "gap_fill": {
+    "mode": "off"
+  },
   "backup": {
     "dir": "",
     "container": "plane-history-mysql-1",

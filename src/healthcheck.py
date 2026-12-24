@@ -104,6 +104,14 @@ try:
 except Exception as e:
     print(f'磁碟: ERROR {e}')
 
+# 補缺口（src/gap_fill.py）：由接收機嘅歷史快照補返 ingest 斷咗嗰幾分鐘
+try:
+    import gap_fill
+    print(gap_fill.status_line(json.loads((BASE_DIR / 'src' / 'config.json').read_text(encoding='utf-8')),
+                               gap_fill.load_state()))
+except Exception as e:
+    print(f'補缺口: ERROR {type(e).__name__}')
+
 # django-web.log 係 gunicorn stdout，設計上長期 0 byte，唔擺入嚟以免似 false alarm；
 # web 嘅實際 log 係 access / error。每個 job 嘅 *.err（launchd StandardErrorPath）
 # 全部要睇——management command 起唔到身 / traceback 係落呢度，唔係 *.log
@@ -118,5 +126,7 @@ for name in ['data/django-ingest.log', 'data/django-backfill.log',
     if p.exists():
         mtime = datetime.fromtimestamp(p.stat().st_mtime, tz=JST).strftime('%Y-%m-%d %H:%M:%S JST')
         print(f'log: {name} ({p.stat().st_size} bytes, 最後寫入 {mtime})')
+    elif name == 'data/django-app.log':
+        print(f'log: {name} 未有（網站未出過 warning / error 就唔會有呢個檔）')
     else:
         print(f'log: {name} missing')

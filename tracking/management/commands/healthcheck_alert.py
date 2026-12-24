@@ -15,6 +15,7 @@ Diagnose 兩條 path：
   - 磁碟空間：部機，同 MySQL container 入面
   - backfill job：30 分鐘冇一轉行得完，或者連續幾轉全部查詢失敗
   - 網站 log（data/django-app.log）：新嘅 500、登入錯太多次俾鎖
+  - 補缺口（src/gap_fill.py）：自我檢查連續失敗，即係 ingest 斷咗都補唔返
 
 Push message 例：
   ALERT · feed 無 update 87m · DB ok · tar1090 404
@@ -40,7 +41,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import DatabaseError, connection
 
-from src import raw_archive
+from src import gap_fill, raw_archive
 from src.feed_filters import StaleFeedError, check_feed_fresh
 from tracking.services import maintenance, stats_cache
 
@@ -87,6 +88,7 @@ NO_BACKUP_DEDUP_HOURS = 24 * 7
 APP_LOG = Path(settings.BASE_DIR) / 'data' / 'django-app.log'
 APP_ERROR_DEDUP_HOURS = 1
 LOGIN_LOCK_DEDUP_HOURS = 24
+GAP_FILL_DEDUP_HOURS = 24
 LOGIN_LOCK_LOGGER = 'web.login_throttle'
 JST = timezone(timedelta(hours=9))
 
@@ -603,6 +605,9 @@ class Command(BaseCommand):
 
         # 網站 log：新嘅 500 同登入鎖定。送唔到就唔推進 offset，下一轉連呢批一齊再試。
         self._app_log_alerts(state, now_t)
+        # 補缺口嘅自我檢查（gap_fill.py 每日一次；失敗會每輪再試，連續失敗先報）
+        self._flag_alert(state, 'gap_fill', gap_fill.selftest_problem(gap_fill.load_state()), now_t,
+                         GAP_FILL_DEDUP_HOURS)
         # raw 存檔 check：落後超過 1 日，獨立 dedup 24 小時
         self._flag_alert(state, 'archive', _archive_check(datetime.now(timezone.utc)), now_t,
                          ARCHIVE_DEDUP_HOURS)
