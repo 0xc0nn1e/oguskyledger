@@ -29,12 +29,16 @@ def fill_missing(conn):
                 '''
                 INSERT INTO aircraft_registry_cache
                     (icao, registration, country, lookup_source, last_lookup_at)
-                VALUES (%s, %s, %s, '固定登記名單', '')
+                VALUES (%s, %s, %s, '固定登記名單', '') AS new
                 ON DUPLICATE KEY UPDATE
-                  registration = IF(NULLIF(TRIM(registration), '') IS NULL, VALUES(registration), registration),
-                  country = IF(NULLIF(TRIM(country), '') IS NULL, VALUES(country), country),
-                  last_lookup_at = IF(lookup_source = 'tar1090-browser', '', last_lookup_at),
-                  lookup_source = IF(lookup_source = 'tar1090-browser', VALUES(lookup_source), lookup_source)
+                  registration = IF(NULLIF(TRIM(aircraft_registry_cache.registration), '') IS NULL,
+                                    new.registration, aircraft_registry_cache.registration),
+                  country = IF(NULLIF(TRIM(aircraft_registry_cache.country), '') IS NULL,
+                               new.country, aircraft_registry_cache.country),
+                  last_lookup_at = IF(aircraft_registry_cache.lookup_source = 'tar1090-browser',
+                                      '', aircraft_registry_cache.last_lookup_at),
+                  lookup_source = IF(aircraft_registry_cache.lookup_source = 'tar1090-browser',
+                                     new.lookup_source, aircraft_registry_cache.lookup_source)
                 ''',
                 (icao, reg, country),
             )

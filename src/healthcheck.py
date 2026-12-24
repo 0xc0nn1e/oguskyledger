@@ -65,12 +65,20 @@ try:
     last_seen = cur.fetchone()['ts']
     cur.execute('SELECT MAX(last_seen) AS ts FROM aircraft_passes')
     last_pass = cur.fetchone()['ts']
+    # 國家名應該全部係中文（src/country_names.py）；淨係得 ASCII 即係有個名對照表未有
+    cur.execute("SELECT COUNT(*) AS c FROM aircraft_registry_cache WHERE country REGEXP '^[ -~]+$'")
+    english_countries = cur.fetchone()['c']
     conn.close()
     print('db: OK (mysql)')
     print(f'raw rows: {raw_count}')
     print(f'passes: {pass_count}')
     print(f'last sample: {fmt_ts(last_seen)}')
     print(f'最新 pass: {fmt_ts(last_pass)}')
+    if english_countries:
+        print(f'國家名: 警告 有 {english_countries} 架機嘅國家名唔係中文'
+              '（manage.py normalise_countries 睇得到係邊啲）')
+    else:
+        print('國家名: OK 全部中文')
 except Exception as e:
     print(f'db: ERROR {e}')
 

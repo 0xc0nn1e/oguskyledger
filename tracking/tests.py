@@ -9,9 +9,11 @@ SimpleTestCase 嘅話，`manage.py test` **完全唔會 create test database** �
 一改成 `TestCase` 就會即刻試 create `test_plane_history`，唔好改。
 """
 
+import contextlib
 import gzip
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -23,11 +25,11 @@ from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
-from src import gap_fill
+from src import country_names, gap_fill
 from tracking.management.commands import healthcheck_alert
-from tracking.services import maintenance, queries, stats_cache
+from tracking.services import country_fix, maintenance, queries, stats_cache
 
 
 class PassPipelineTests(SimpleTestCase):
@@ -1747,3 +1749,311 @@ class PhantomPassRuleTests(SimpleTestCase):
                        {'min_gs': 0.0, 'max_gs': 0.0}):                 # 停喺地面嘅固定發射器
             with self.subTest(change=change):
                 self.assertFalse(fix.frozen_copy({**frozen, **change}))
+
+
+class CountryNamesTests(SimpleTestCase):
+    """`src/country_names.py`：國家名一律中文，全系統得呢一個對照表。"""
+
+    def test_以前識譯嗰十四個名照舊(self):
+        old = {'Japan': '日本', 'South Korea': '韓國', 'China': '中國', 'United States': '美國',
+               'Hong Kong': '香港', 'Taiwan': '台灣', 'Singapore': '新加坡', 'Canada': '加拿大',
+               'Thailand': '泰國', 'Philippines': '菲律賓', 'Viet Nam': '越南',
+               'United Arab Emirates': '阿聯酋', 'Luxembourg': '盧森堡', 'Malaysia': '馬來西亞'}
+        for english, chinese in old.items():
+            with self.subTest(name=english):
+                self.assertEqual(country_names.to_zh(english), chinese)
+
+    def test_其他_script_寫死嘅中文名都喺表入面(self):
+        # enrich_operator.OPERATOR_RULES 同 backfill_reg_browser.REG_DATA 用緊嘅寫法
+        for name in ('日本', '韓國', '香港', '印度', '美國', '意大利', '中國'):
+            with self.subTest(name=name):
+                self.assertTrue(country_names.is_known(name))
+                self.assertEqual(country_names.to_zh(name), name)
+
+    def test_舊嗰七個位址區段結果冇變(self):
+        for icao, want in (('71c010', '韓國'), ('71bf34', '韓國'), ('845dee', '日本'), ('78195c', '中國'),
+                           ('800abc', '印度'), ('a12345', '美國'), ('4ca123', '愛爾蘭')):
+            with self.subTest(icao=icao):
+                self.assertEqual(country_names.country_for_icao(icao), want)
+
+    def test_以前係未知嘅區段而家估到(self):
+        for icao, want in (('3c6444', '德國'), ('06a123', '卡塔爾'), ('899123', '台灣'),
+                           ('789abc', '香港'), ('76cabc', '新加坡'), ('ABCDEF', '美國')):
+            with self.subTest(icao=icao):
+                self.assertEqual(country_names.country_for_icao(icao), want)
+
+    def test_唔係_ICAO_位址或者未分配就係未知(self):
+        for icao in ('~2ab3c4', '', None, 'zzzzzz', '12345', 'f00001', 123456):
+            with self.subTest(icao=icao):
+                self.assertEqual(country_names.country_for_icao(icao), '未知')
+                self.assertIsNone(country_names.icao_iso2(icao))
+
+    def test_對照表本身一致(self):
+        cn = country_names
+        sizes = [end - start for start, end, _iso in cn.ICAO_BLOCKS]
+        self.assertEqual(sizes, sorted(sizes))   # 細範圍行先：香港嗰格要快過包住佢嘅中國大格
+        for start, end, iso in cn.ICAO_BLOCKS:
+            self.assertLessEqual(start, end)
+            self.assertIn(iso, cn.COUNTRIES)
+        chinese = [names[1] for names in cn.COUNTRIES.values()]
+        english = [names[0].lower() for names in cn.COUNTRIES.values()]
+        self.assertEqual(len(chinese), len(set(chinese)))
+        self.assertEqual(len(english), len(set(english)))
+        self.assertTrue(all(name and not name.isascii() for name in chinese))
+        self.assertTrue(all(iso in cn.COUNTRIES for iso in cn._ALIASES.values()))
+        self.assertFalse(set(cn._ALIASES) & set(english))
+        self.assertTrue(all(key == key.lower() for key in list(cn._ALIASES) + list(cn._NO_COUNTRY)))
+
+    def test_英文名唔理大細楷同空白_唔識就原樣交返(self):
+        self.assertEqual(country_names.to_zh('  germany '), '德國')
+        self.assertEqual(country_names.to_zh('GERMANY'), '德國')
+        self.assertEqual(country_names.to_zh('Atlantis'), 'Atlantis')
+        self.assertEqual(country_names.to_zh('南韓'), '南韓')
+        self.assertEqual(country_names.to_zh(''), '')
+        self.assertIsNone(country_names.to_zh(None))
+        self.assertFalse(country_names.is_known('Germany'))
+        self.assertFalse(country_names.is_known('未知'))
+        self.assertTrue(country_names.is_zh('未知'))
+
+    def test_接收機頁面嘅特別寫法(self):
+        for english, chinese in (('Côte d’Ivoire', '科特迪瓦'), ('DR Congo', '剛果民主共和國'),
+                                 ('Republic of the Congo', '剛果共和國'), ('Cabo Verde', '佛得角'),
+                                 ('São Tomé and Príncipe', '聖多美和普林西比'),
+                                 ('Micronesia, Federated States of', '密克羅尼西亞'),
+                                 ('Turks and Caicos Islands', '特克斯和凱科斯群島'),
+                                 ('South Sudan', '南蘇丹'), ('Timor-Leste', '東帝汶')):
+            with self.subTest(name=english):
+                self.assertEqual(country_names.to_zh(english), chinese)
+        for nothing in ('n/a', 'N/A', 'Unassigned', 'ICAO (temporary)', 'ICAO (special use)'):
+            with self.subTest(name=nothing):
+                self.assertEqual(country_names.to_zh(nothing), '未知')
+
+    def test_登記號講明嘅地區(self):
+        for registration, want in (('B-LXA', '香港'), ('B-HNR', '香港'), ('B-KQA', '香港'), ('b-lxa', '香港'),
+                                   ('B-MAK', '澳門'), ('VP-BXX', '百慕達'), ('VQ-BXX', '百慕達'),
+                                   ('VP-CXX', '開曼群島'), ('VQ-TXX', '特克斯和凱科斯群島'),
+                                   ('M-ABCD', '馬恩島'), ('2-ABCD', '根西島'), ('P4-ABC', '阿魯巴'),
+                                   ('T7-ABC', '聖馬力諾'), ('JU-1234', '蒙古')):
+            with self.subTest(registration=registration):
+                self.assertEqual(country_names.territory_for_registration(registration), want)
+        # 中國大陸（數字開頭）、台灣（五位數字）、其他國家：唔關呢啲規則事
+        for registration in ('B-1234', 'B-30AB', 'B-18901', 'B-H12', 'B-LX', 'JA114A', 'N123AB',
+                             'G-ABCD', 'VP-FXX', '9M-ABC', '', None):
+            with self.subTest(registration=registration):
+                self.assertIsNone(country_names.territory_for_registration(registration))
+
+    def test_resolve_嘅優先次序(self):
+        resolve = country_names.resolve
+        # 1. 登記號講明嘅地區大過一切（以前頁面嘅 China 會同 enrich_operator 嘅「香港」掉嚟掉去）
+        self.assertEqual(resolve('780a12', 'B-LXA', reported='China', existing='中國'), '香港')
+        self.assertEqual(resolve('406abc', 'VP-CXX', reported='United Kingdom', existing='英國'), '開曼群島')
+        # 2. 現有值：英文就譯，中文就留（頁面講第二個國家都唔郁，表冇嘅中文寫法都留）
+        self.assertEqual(resolve('3c6444', 'D-AIXA', existing='Germany'), '德國')
+        self.assertEqual(resolve('3c6444', 'D-AIXA', reported='France', existing='德國'), '德國')
+        self.assertEqual(resolve('71c010', 'HL8010', reported='South Korea', existing='南韓'), '南韓')
+        # 3. 現有值冇料（空 / 未知 / n/a）先用頁面報嘅
+        self.assertEqual(resolve('5007ab', 'T7-ABC1', reported='San Marino', existing='未知'), '聖馬力諾')
+        self.assertEqual(resolve('3c6444', 'D-AIXA', reported='Germany', existing=None), '德國')
+        self.assertEqual(resolve('3c6444', 'D-AIXA', reported='Germany', existing=''), '德國')
+        # 4. 頁面都冇先用位址區段 —— 但係要有登記先用
+        self.assertEqual(resolve('86e123', 'JA86AB', reported='n/a', existing='未知'), '日本')
+        self.assertEqual(resolve('a12345', 'N123AB'), '美國')
+        # 冇登記就唔估：實例係日本國內線嘅機用緊烏干達區段嘅位址（transponder 設錯）
+        self.assertEqual(resolve('06803b', None, reported='n/a', existing='未知'), '未知')
+        self.assertEqual(resolve('06803b', '  ', existing=None), '未知')
+        # 全部都冇：留返譯唔到嘅原值，再冇先係未知；永遠唔會回 None 或者 n/a
+        self.assertEqual(resolve('~2ab3c4', None, reported='Atlantis'), 'Atlantis')
+        self.assertEqual(resolve('~2ab3c4', None, existing='Atlantis'), 'Atlantis')
+        self.assertEqual(resolve('~2ab3c4', None, reported='n/a', existing=''), '未知')
+        self.assertEqual(resolve('f00001', None, reported='ICAO (temporary)'), '未知')
+        self.assertEqual(resolve(None), '未知')
+        # 譯唔到嘅英文舊值：有登記就用位址區段，冇就留返原值
+        self.assertEqual(resolve('3c6444', 'D-AIXA', existing='Atlantis'), '德國')
+        self.assertEqual(resolve('3c6444', None, existing='Atlantis'), 'Atlantis')
+
+
+class _CountryCursor:
+    def __init__(self, db):
+        self.db = db
+        self.rows = []
+        self.rowcount = -1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.db.statements.append(sql.split('(')[0].strip() if 'LOCK' in sql else sql.split()[0])
+        if 'GET_LOCK' in sql:
+            self.rows = [(self.db.lock,)]
+        elif 'RELEASE_LOCK' in sql:
+            self.rows = [(1,)]
+        elif 'FROM aircraft_registry_cache' in sql:
+            self.rows = sorted(self.db.registry)
+        elif 'FROM aircraft_passes' in sql:
+            last_id, limit = params
+            self.rows = [row for row in self.db.passes if row[0] > last_id][:limit]
+        else:
+            raise AssertionError(f'未預計嘅 SQL：{sql}')
+
+    def executemany(self, sql, seq):
+        seq = list(seq)
+        self.db.writes.append((sql, seq))
+        self.rowcount = len(seq)
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0]
+
+
+class _CountryDb:
+    """假 Django connection：registry [(icao, 登記, 國家)]、pass [(pass_id, icao, 國家)]。"""
+
+    def __init__(self, registry, passes, lock=1):
+        self.registry, self.passes, self.lock = registry, passes, lock
+        self.statements, self.writes = [], []
+
+    def cursor(self):
+        return _CountryCursor(self)
+
+
+class CountryFixTests(SimpleTestCase):
+    """`manage.py normalise_countries`：執返 DB 入面嘅英文國家名。認錯就會改錯成千行。"""
+
+    # 06803b：冇登記、位址喺烏干達區段嘅日本機（真實例子）—— registry 同 pass 都唔可以估做烏干達
+    REGISTRY = [('780a12', 'B-LXA', '中國'), ('3c6444', 'D-AIXA', 'Germany'), ('86e123', 'JA86AB', '未知'),
+                ('~2ab3c4', None, None), ('845dee', 'JA114A', '日本'), ('06803b', None, '未知')]
+    PASSES = [(1, '3c6444', 'Germany'), (2, '780a12', '中國'), (3, '780a12', '香港'), (4, '86e123', None),
+              (5, '845dee', '日本'), (6, 'abcdef', 'United States'), (7, '06803b', '未知')]
+
+    def _run(self, db, apply, base):
+        fake_transaction = mock.Mock()
+        fake_transaction.atomic.side_effect = contextlib.nullcontext
+        with mock.patch.object(country_fix, 'connection', db), \
+             mock.patch.object(country_fix, 'transaction', fake_transaction), \
+             mock.patch.object(country_fix, 'BACKFILL_CHUNK', 3), \
+             override_settings(BASE_DIR=base):
+            return country_fix.normalise(apply=apply)
+
+    def test_planned_淨係喺有得改先回新值(self):
+        self.assertEqual(country_fix.planned('3c6444', None, 'Germany'), '德國')
+        self.assertEqual(country_fix.planned('780a12', 'B-LXA', '中國'), '香港')
+        self.assertEqual(country_fix.planned('86e123', 'JA86AB', None), '日本')
+        self.assertEqual(country_fix.planned('86e123', 'JA86AB', '未知'), '日本')
+        self.assertIsNone(country_fix.planned('86e123', None, '未知'))          # 冇登記：唔照位址估
+        self.assertIsNone(country_fix.planned('06803b', None, None))
+        self.assertIsNone(country_fix.planned('845dee', 'JA114A', '日本'))     # 已經啱
+        self.assertIsNone(country_fix.planned('~2ab3c4', None, None))          # 估唔到：唔好寫「未知」
+        self.assertIsNone(country_fix.planned('~2ab3c4', None, 'Atlantis'))    # 譯唔到：留返原值
+        self.assertIsNone(country_fix.planned('71c010', None, '南韓'))          # 表冇嘅中文寫法：唔郁
+
+    def test_預覽淨係計_乜都唔寫(self):
+        db = _CountryDb(list(self.REGISTRY), list(self.PASSES))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'data').mkdir()
+            result = self._run(db, False, Path(tmp))
+            self.assertEqual(list((Path(tmp) / 'data').iterdir()), [])
+        self.assertEqual(db.writes, [])
+        self.assertNotIn('SELECT GET_LOCK', db.statements)
+        self.assertEqual(result['applied'], False)
+        self.assertIsNone(result['backup'])
+        self.assertEqual(result['registry']['scanned'], 6)
+        self.assertEqual(result['registry']['to_change'], 3)
+        self.assertIsNone(result['registry']['updated'])
+        self.assertEqual(sorted(result['registry']['pairs']),
+                         [['Germany', '德國', 1], ['中國', '香港', 1], ['未知', '日本', 1]])
+        self.assertEqual(result['passes']['scanned'], 7)
+        self.assertEqual(result['passes']['to_change'], 4)
+        self.assertIn([None, '日本', 1], result['passes']['pairs'])
+        self.assertIn(['United States', '美國', 1], result['passes']['pairs'])
+
+    def test_apply_先記低原值再改_每批攞鎖(self):
+        db = _CountryDb(list(self.REGISTRY), list(self.PASSES))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'data').mkdir()
+            result = self._run(db, True, Path(tmp))
+            backup = Path(tmp) / result['backup']
+            with gzip.open(backup, 'rt', encoding='utf-8') as f:
+                saved = [json.loads(line) for line in f]
+        self.assertTrue(result['backup'].startswith('data/country-fix-'))
+        self.assertEqual([row for row in saved if row['table'] == 'registry'],
+                         [{'table': 'registry', 'icao': '3c6444', 'country': 'Germany'},
+                          {'table': 'registry', 'icao': '780a12', 'country': '中國'},
+                          {'table': 'registry', 'icao': '86e123', 'country': '未知'}])
+        self.assertEqual([row for row in saved if row['table'] == 'pass'],
+                         [{'table': 'pass', 'pass_id': 1, 'country': 'Germany'},
+                          {'table': 'pass', 'pass_id': 2, 'country': '中國'},
+                          {'table': 'pass', 'pass_id': 4, 'country': None},
+                          {'table': 'pass', 'pass_id': 6, 'country': 'United States'}])
+        registry_sql, registry_rows = db.writes[0]
+        self.assertIn('country <=> %s', registry_sql)   # 淨係改仲係原值嘅行
+        self.assertEqual(registry_rows, [('德國', '3c6444', 'Germany'), ('香港', '780a12', '中國'),
+                                         ('日本', '86e123', '未知')])
+        pass_rows = [row for sql, rows in db.writes[1:] for row in rows]
+        self.assertEqual(pass_rows, [('德國', 1), ('香港', 2), ('日本', 4), ('美國', 6)])
+        self.assertEqual(result['registry']['updated'], 3)
+        self.assertEqual(result['passes']['updated'], 4)
+        # 7 行 pass、每批 3 行：3 批有料 + 1 批空，每批都攞鎖同放鎖
+        self.assertEqual(db.statements.count('SELECT GET_LOCK'), 4)
+        self.assertEqual(db.statements.count('SELECT RELEASE_LOCK'), 4)
+
+    def test_執完再行係零改動(self):
+        fixed_registry = [('780a12', 'B-LXA', '香港'), ('3c6444', 'D-AIXA', '德國'), ('86e123', 'JA86AB', '日本'),
+                          ('~2ab3c4', None, None), ('845dee', 'JA114A', '日本'), ('06803b', None, '未知')]
+        fixed_passes = [(1, '3c6444', '德國'), (2, '780a12', '香港'), (3, '780a12', '香港'), (4, '86e123', '日本'),
+                        (5, '845dee', '日本'), (6, 'abcdef', '美國'), (7, '06803b', '未知')]
+        db = _CountryDb(fixed_registry, fixed_passes)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'data').mkdir()
+            result = self._run(db, True, Path(tmp))
+        self.assertEqual(db.writes, [])
+        self.assertEqual(result['registry']['to_change'], 0)
+        self.assertEqual(result['passes']['to_change'], 0)
+
+    def test_攞唔到_build_passes_把鎖就停(self):
+        from tracking.services.route_import import RouteImportError
+        db = _CountryDb(list(self.REGISTRY), list(self.PASSES), lock=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'data').mkdir()
+            with self.assertRaises(RouteImportError):
+                self._run(db, True, Path(tmp))
+        self.assertEqual(len(db.writes), 1)                        # registry 改咗，pass 一行都未掂
+        self.assertIn('aircraft_registry_cache', db.writes[0][0])
+        self.assertNotIn('SELECT RELEASE_LOCK', db.statements)     # 冇攞到就唔好放
+
+    def test_指令預設預覽_加_apply_先寫_出錯交返非零(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        from tracking.services.route_import import RouteImportError
+        out = StringIO()
+        with mock.patch.object(country_fix, 'normalise', return_value={'registry': {'pairs': [['Germany', '德國', 1]]},
+                                                                      'applied': False}) as run:
+            call_command('normalise_countries', stdout=out)
+        run.assert_called_once_with(apply=False)
+        line = json.loads(out.getvalue())
+        self.assertEqual(line['event'], 'country_fix')
+        self.assertIn('德國', out.getvalue())   # 中文照出，唔好變 \uXXXX
+        with mock.patch.object(country_fix, 'normalise', return_value={'applied': True}) as run:
+            call_command('normalise_countries', '--apply', stdout=StringIO())
+        run.assert_called_once_with(apply=True)
+        with mock.patch.object(country_fix, 'normalise', side_effect=RouteImportError('鎖住咗')):
+            with self.assertRaises(CommandError):
+                call_command('normalise_countries', stdout=StringIO())
+
+
+class SqlSyntaxTests(SimpleTestCase):
+    def test_冇再用_VALUES_函數(self):
+        """`ON DUPLICATE KEY UPDATE col = VALUES(col)` 由 MySQL 8.0.20 起 deprecated，一律用 `AS new` 別名。"""
+        root = Path(settings.BASE_DIR)
+        pattern = re.compile(r'VALUES\(\s*[A-Za-z_]+\s*\)')
+        bad = []
+        for folder in ('src', 'scripts', 'tracking', 'enrichment', 'notifications', 'web', 'api'):
+            for path in sorted((root / folder).rglob('*.py')):
+                if path.name != 'tests.py' and pattern.search(path.read_text(encoding='utf-8')):
+                    bad.append(str(path.relative_to(root)))
+        self.assertEqual(bad, [])

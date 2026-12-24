@@ -6,6 +6,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
+from country_names import UNKNOWN, resolve
 from db import connect, column_set
 from fr24_cooldown import Fr24Cooldown
 from lookup_attempts import LookupAttempts
@@ -290,39 +291,31 @@ with sync_playwright() as p:
                             pass
 
             if reg and reg != 'n/a':
-                if country == 'Japan': country = '日本'
-                elif country == 'South Korea': country = '韓國'
-                elif country == 'China': country = '中國'
-                elif country == 'United States': country = '美國'
-                elif country == 'Hong Kong': country = '香港'
-                elif country == 'Taiwan': country = '台灣'
-                elif country == 'Singapore': country = '新加坡'
-                elif country == 'Canada': country = '加拿大'
-                elif country == 'Thailand': country = '泰國'
-                elif country == 'Philippines': country = '菲律賓'
-                elif country == 'Viet Nam': country = '越南'
-                elif country == 'United Arab Emirates': country = '阿聯酋'
-                elif country == 'Luxembourg': country = '盧森堡'
-                elif country == 'Malaysia': country = '馬來西亞'
+                # 頁面報嘅係英文國家名：一律經 country_names 轉做中文先入 DB。已經有中文值就留返，
+                # 以前呢度會用頁面嘅英文名（淨係譯到 14 個）冚走佢。
+                cur.execute('SELECT country FROM aircraft_registry_cache WHERE icao = %s', (hex,))
+                existing_row = cur.fetchone()
+                country = resolve(hex, reg, reported=country,
+                                  existing=existing_row[0] if existing_row else None)
                 now_iso = datetime.now(timezone.utc).isoformat()
                 cur.execute(
                     """
                     INSERT INTO aircraft_registry_cache
                       (icao, registration, country, aircraft_type, lookup_source, last_lookup_at,
                        operator, fr24_id, from_airport, to_airport)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AS new
                     ON DUPLICATE KEY UPDATE
-                      registration   = VALUES(registration),
-                      country        = VALUES(country),
-                      aircraft_type  = COALESCE(NULLIF(VALUES(aircraft_type), ''), aircraft_registry_cache.aircraft_type),
-                      operator       = COALESCE(NULLIF(VALUES(operator), ''), aircraft_registry_cache.operator),
-                      fr24_id        = COALESCE(NULLIF(VALUES(fr24_id), ''), aircraft_registry_cache.fr24_id),
-                      from_airport   = COALESCE(NULLIF(VALUES(from_airport), ''), aircraft_registry_cache.from_airport),
-                      to_airport     = COALESCE(NULLIF(VALUES(to_airport), ''), aircraft_registry_cache.to_airport),
-                      lookup_source  = VALUES(lookup_source),
-                      last_lookup_at = VALUES(last_lookup_at)
+                      registration   = new.registration,
+                      country        = new.country,
+                      aircraft_type  = COALESCE(NULLIF(new.aircraft_type, ''), aircraft_registry_cache.aircraft_type),
+                      operator       = COALESCE(NULLIF(new.operator, ''), aircraft_registry_cache.operator),
+                      fr24_id        = COALESCE(NULLIF(new.fr24_id, ''), aircraft_registry_cache.fr24_id),
+                      from_airport   = COALESCE(NULLIF(new.from_airport, ''), aircraft_registry_cache.from_airport),
+                      to_airport     = COALESCE(NULLIF(new.to_airport, ''), aircraft_registry_cache.to_airport),
+                      lookup_source  = new.lookup_source,
+                      last_lookup_at = new.last_lookup_at
                     """,
-                    (hex, reg, country if country != 'n/a' else None, aircraft_type or None,
+                    (hex, reg, country, aircraft_type or None,
                      'tar1090-browser-bulk', now_iso, operator, fr24_id, from_airport, to_airport)
                 )
 
@@ -359,7 +352,7 @@ with sync_playwright() as p:
                     # registration / type / route / country 全部 match 得到）
                     fields = {'callsign': callsign, 'icao': hex, 'registration': reg,
                               'type': aircraft_type, 'from': from_airport, 'to': to_airport,
-                              'country': country if country != 'n/a' else None}
+                              'country': country if country != UNKNOWN else None}
                     matched_label = match_rule(fields, push_rules)
                     if not matched_label:
                         # callsign 仲未廣播中 rule，唔 push；下個 cycle ingest 補到 callsign 自己會 trigger

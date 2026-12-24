@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+from country_names import resolve
 from db import connect, dict_cursor
 from vrs_lookup import CLONE_DIR, aircraft_row
 
@@ -56,6 +57,8 @@ for icao in missing:
     vrs = aircraft_row(CLONE_DIR, icao)
     if vrs and vrs['registration']:
         registration, aircraft_type, source = vrs['registration'], vrs['model'], 'vrs-aircraft'
+        # 有登記先至信得過個位址：未知就用位址區段補國家，B-HXX 呢類就照登記號寫香港
+        country = resolve(icao, registration, existing=country)
         vrs_filled += 1
     # 撞正其他 job 啱啱寫咗同一架機：現有值優先，唔好用 NULL 冚走人哋補到嘅登記
     cur.execute(
@@ -76,7 +79,7 @@ for icao in missing:
 # 一架機一個細 CSV，每分鐘查幾十架都係毫秒級。
 cur.execute(
     '''
-    SELECT DISTINCT s.icao
+    SELECT DISTINCT s.icao, c.country
     FROM sightings_raw s
     JOIN aircraft_registry_cache c ON c.icao = s.icao
     WHERE s.seen_at >= %s AND COALESCE(c.registration, '') = ''
@@ -84,7 +87,7 @@ cur.execute(
     ''',
     (since,),
 )
-for icao in [r['icao'] for r in cur.fetchall()]:
+for icao, old_country in [(r['icao'], r['country']) for r in cur.fetchall()]:
     if icao in missing:
         continue
     vrs = aircraft_row(CLONE_DIR, icao)
@@ -95,12 +98,14 @@ for icao in [r['icao'] for r in cur.fetchall()]:
             '''
             UPDATE aircraft_registry_cache
             SET registration = %s,
+                country = %s,
                 aircraft_type = COALESCE(NULLIF(aircraft_type, ''), %s),
                 lookup_source = 'vrs-aircraft',
                 last_lookup_at = %s
             WHERE icao = %s AND COALESCE(registration, '') = ''
             ''',
-            (vrs['registration'], vrs['model'], now, icao),
+            (vrs['registration'], resolve(icao, vrs['registration'], existing=old_country),
+             vrs['model'], now, icao),
         )
         vrs_filled += cur.rowcount
     elif vrs['model']:
