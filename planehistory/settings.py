@@ -153,11 +153,39 @@ DATABASES = {
     },
 }
 
-# 登入次數限制排第一：鎖住就即刻拒絕，唔會去到 ModelBackend 驗密碼（睇 web/login_throttle.py）
-AUTHENTICATION_BACKENDS = [
-    'web.login_throttle.LoginThrottleBackend',
-    'django.contrib.auth.backends.ModelBackend',
-]
+# 經 Ignite 登入（OIDC，睇 web/ignite.py）：config.json 嘅 `ignite` 四項填齊先開。
+# 開咗之後呢度唔再驗密碼；未填齊就同以前一樣用本機密碼登入。
+def _ignite_settings(raw):
+    raw = raw or {}
+    roles = raw.get('allowed_roles') or ['admin']
+    if isinstance(roles, str):
+        roles = [roles]
+    return {
+        # token 入面嘅 issuer 冇尾斜線，多咗一條就驗唔過 `iss`
+        'issuer': str(raw.get('issuer') or '').strip().rstrip('/'),
+        'client_id': str(raw.get('client_id') or '').strip(),
+        'client_secret': str(raw.get('client_secret') or '').strip(),
+        # 要同喺 Ignite 登記嗰個 --redirect-uri 一模一樣
+        'redirect_uri': str(raw.get('redirect_uri') or '').strip(),
+        # 邊啲 Ignite 角色入得嚟。呢個網站登入咗就等於擁有人，所以預設淨係 admin
+        'allowed_roles': tuple(str(role).strip() for role in roles),
+    }
+
+
+def _auth_backends(ignite_enabled):
+    if ignite_enabled:
+        # 冇 ModelBackend：本機密碼一律驗唔到（/accounts/login/、/admin/login/ 都係）
+        return ['web.ignite.IgniteBackend']
+    # 登入次數限制排第一：鎖住就即刻拒絕，唔會去到 ModelBackend 驗密碼（睇 web/login_throttle.py）
+    return [
+        'web.login_throttle.LoginThrottleBackend',
+        'django.contrib.auth.backends.ModelBackend',
+    ]
+
+
+IGNITE = _ignite_settings(PLANE_HISTORY.get('ignite'))
+IGNITE_ENABLED = all(IGNITE[key] for key in ('issuer', 'client_id', 'client_secret', 'redirect_uri'))
+AUTHENTICATION_BACKENDS = _auth_backends(IGNITE_ENABLED)
 
 CACHES = {
     # 每個 worker 自己嘅記憶體 cache；而家淨係 DRF 限速（/api/aircraft/track）用，每個訪客兩條 key。

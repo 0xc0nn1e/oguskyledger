@@ -62,7 +62,8 @@ push.connie.hk (HMAC)
 - ICAO の前に category emoji：🚁 ヘリ（A7）、🪁 グライダー（B1）、🎈 気球 / UAV（B2/B6）、🚗 地上車両（C\*）；旅客機は noise を避けるため空白
 - 3 言語 i18n（繁体中文 / 日本語 / 英語）：Django gettext + .po + JavaScriptCatalog（`/about/` は完全 swap、他ページは過渡期で legacy STRINGS dict）
 - Django 内蔵 auth + custom login template（`/accounts/login/`；旧 `/login` は 301 redirect）
-- ログイン保護：同じ IP から 15 分以内に 10 回、同じユーザー名で 1 時間以内に 20 回間違えると一時的にロック（`manage.py unlock_login` ですぐ解除）。リバースプロキシ経由の http は https へ 301 redirect でき、https で発行する cookie には `Secure` を付け、HSTS も有効にできる（`src/config.json` → `django`）
+- Ignite（自前の OpenID Connect ログインサービス）経由のログインに切り替えられる：`src/config.json` の `ignite` をすべて設定すると、ログインページは「Ignite でログイン」ボタンだけになり、パスワードと二要素認証コードは Ignite 側で入力する。このサイトではローカルのパスワードを検証しなくなり（`/admin/` も同じ）、許可したロール（デフォルト `admin`）のアカウントだけが入れる。設定は下記の `ignite` を参照
+- ログイン保護（ローカルパスワードでのログイン時。Ignite 経由なら総当たり対策は Ignite 側）：同じ IP から 15 分以内に 10 回、同じユーザー名で 1 時間以内に 20 回間違えると一時的にロック（`manage.py unlock_login` ですぐ解除）。リバースプロキシ経由の http は https へ 301 redirect でき、https で発行する cookie には `Secure` を付け、HSTS も有効にできる（`src/config.json` → `django`）
 - プライバシー：未ログインで見えるカバレッジ図は丸めた中心（0.05° グリッド、受信機の実座標ではない）で描く。`/api/aircraft/track` は 1 回につき最長 12 時間まで、未ログインは訪問者 IP ごとにレート制限
 - 受信局が受信できた aircraft はすべて「自宅で受信」とみなす
 - Push ルール（`/push-rules/`、login 後に編集可）：callsign / icao / registration / type / route / country の prefix で match、ヒット + enrich 済みで push 送信（機体ごと 1 日 1 回 dedup）。約 3 分待っても登録記号が補完できなければ hex のまま送信し、送信に失敗したら約 1・2・5・10 分後、その後は 30 分ごとに再試行（機体ごと 1 日最大 8 回）。デフォルトは HKE / Hong Kong Express（`HKE confirm: <flight no> | <reg> | <from>>HKG`）
@@ -102,6 +103,7 @@ cp src/config.example.json src/config.json
 - `django.trusted_proxies` + `django.client_ip_header`：リバースプロキシの IP と、訪問者 IP を渡してくる header（Cloudflare なら `CF-Connecting-IP`）。ログイン回数制限と API のレート制限が訪問者を見分けるのに使う。未設定なら常に `REMOTE_ADDR`
 - `django.secure_proxy_header`：どの header のどの値が「訪問者は https」を意味するか（デフォルトは `X-Forwarded-Proto: https`）
 - `django.https_redirect` / `django.hsts_seconds`：プロキシ経由の http を https へ転送、HSTS の秒数。デフォルトは off。header の設定を誤ると全員が redirect ループになるので、access log で header を確認してから有効にする
+- `ignite`（デフォルトはすべて空 = ローカルパスワードでログイン）：`issuer`（Ignite の URL）、`client_id`、`client_secret`、`redirect_uri`（`https://your-domain.example.com/auth/callback`。Ignite に登録したものと完全に一致させる）の 4 項目がそろうと Ignite 経由のログインが有効になる。`allowed_roles`（デフォルト `["admin"]`）はログインを許す Ignite のロール。このサイトではログインした人が事実上の所有者になる（受信機の座標が見え、通知ルールを編集できる）ので、`user` を足すときは慎重に。Ignite 側の client 登録：`ignite create-client --name your-domain.example.com --redirect-uri https://your-domain.example.com/auth/callback --scope role --allowed-role admin`。`client_secret` は一度しか表示されない。変更後は web を再起動する。設定が途中まで、または `redirect_uri` が合わないときは `manage.py check` が知らせる。Ignite 経由の初回ログインでパスワード無しの Django user が自動で作られる（`sub` で識別、username は `ignite-<sub>`、`admin` ロールは staff + superuser）。ログアウトはこのサイトの session を終えるだけ。ログインは登録したアドレスでのみ可能（LAN IP で直接開くと、ページがそのアドレスを案内する）。4 項目を空に戻して再起動すればローカルパスワードでのログインに戻る（元のローカルアカウントは DB に残っている）
 - `fr24.enabled`：FR24 の照会を再び有効にする（デフォルトは off）
 - `gap_fill.mode`：`off`（デフォルト）/ `dry-run`（何を補完するか報告するだけで DB には書かない）/ `fill`
 - `globe_history`：受信機の heatmap 履歴のローカルミラー。`enabled`（デフォルト `false`）を有効にするまでコピーしない。`base_url` が空なら `source.aircraft_json_url` から導出（`…/globe_history/`）。`start_date` はどこまで遡って補完するか。`rate_per_sec`（デフォルト 3、上限 5）と `max_requests`（デフォルトは一晩 3000 件、0 = 無制限）は受信機へのリクエスト制限。`alert` を有効にすると、二晩続けて新しいファイルが取れない場合に push する。`track_source` は `/aircraft/<icao>/` の航跡をどこから描くか（`auto`（デフォルト）：その pass のミラーが揃っていればミラーの 15 秒位置、`fallback`：raw が削除済みの場合のみ、`off`：使わない）。`public`（デフォルト `false`）を有効にすると未ログインでもミラーの航跡が見える
@@ -130,7 +132,7 @@ python3.14 -m venv .venv
 
 # 2. fake-initial（既存の MySQL table に接続するが再 create しない）
 .venv/bin/python manage.py migrate --fake-initial
-.venv/bin/python manage.py createsuperuser
+.venv/bin/python manage.py createsuperuser   # Ignite 経由でログインするなら不要（`ignite` の設定を参照）
 
 # 3. pipeline を試走
 .venv/bin/python manage.py ingest_pipeline
@@ -206,7 +208,7 @@ done
 - `manage.py seed_first_seen`：`aircraft_passes` と registry から `first_seen` テーブルを作成（機体・機種・航空会社コードごとの初受信記録。「初飛来」push が何が新しいかを判断するのに使う）。既定はプレビューのみ、`--apply` で書き込み。何度実行しても不足分だけ追加
 - `manage.py restore_raw_archive`：`data/raw-archive/` の日別ファイルを `sightings_raw` に読み戻す（バックアップから DB を復元した後に使う。下記「バックアップ」）。MySQL に 1 行も無い日だけを補い、デフォルトでは保持期間（30 日）内の日だけを対象にする。デフォルトはプレビューで、`--apply` で書き込む。`--from` / `--to` で UTC 日を指定、`--new-ids` は MySQL に新しい id を振らせる（アーカイブの id が既存の row と衝突したときだけ必要）、`--include-expired` は保持期間を過ぎた日も書く（pipeline の次の prune でまた消える。一時的な分析用）
 - `manage.py restore_drill`：復元演習（下記「バックアップ」）：バックアップを使い捨ての MySQL container に復元して確認する。稼働中の DB には触れない。`--dump` / `--tail` でバックアップファイルを指定、`--raw-days` で raw アーカイブの最新何日分を確認するか指定。結果は `data/restore-drill.json` に書く
-- `manage.py unlock_login`：ログイン失敗の回数をクリアし、すぐロックを解除
+- `manage.py unlock_login`：ログイン失敗の回数をクリアし、すぐロックを解除（ローカルパスワードでのログイン時のみ使う）
 
 過渡期：management command はすべて thin wrapper（`tracking/services/runner.py` → `subprocess.run`）で、中身は旧 `src/*.py` の logic を実行。第二期で `tracking/services/` + `enrichment/services/` に import 方式へ徐々に refactor 予定。
 
@@ -224,7 +226,7 @@ done
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` の毎時統計 snapshot（`refresh_stats_cache` が書き、web request は読むだけ）
 - `data/rare-ranking.json`：直近 14 日分の毎日の珍客ランキング（`refresh_stats_cache` が書き、`/api/rare` は読むだけ）
 - `data/year-review/<年>.json`：年間まとめ（`daily_maintenance` が書き、`/api/year/<年>` は読むだけ）。同じディレクトリの `range-cache.json` は日ごとの最遠距離の内部 cache で、配信しない
-- `data/login-throttle/`：ログイン失敗の回数（ファイル cache、gunicorn の worker 間で共有）
+- `data/login-throttle/`：ログイン失敗の回数（ファイル cache、gunicorn の worker 間で共有。ローカルパスワードでのログイン時のみ使う）
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：ギャップ補完と受信機ページ照会の状態
 - `data/restore-drill.json`：前回の復元演習の結果（`restore_drill` が書き、`healthcheck_alert` が読む）
 - `data/globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`：受信機の heatmap 履歴のミラー（`sync_globe_history` が書き、内容は受信機側と同一。年間約 150 MB）。同じディレクトリの `mirror-state.json` は受信機側に無い slot と前回の実行結果を記録する

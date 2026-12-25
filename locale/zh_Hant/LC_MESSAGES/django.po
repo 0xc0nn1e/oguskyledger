@@ -39,11 +39,41 @@ msgstr "已運行"
 msgid "Too many failed sign-in attempts. Try again in %(minutes)d min."
 msgstr "登入失敗次數太多，請 %(minutes)d 分鐘後再試。"
 
+msgid "Sign in · plane-history"
+msgstr "登入 · plane-history"
+
+msgid "Sign in to plane-history"
+msgstr "登入 plane-history"
+
+msgid "Sign in"
+msgstr "登入"
+
+msgid "Sign in with Ignite"
+msgstr "用 Ignite 登入"
+
+msgid "Your password and two-factor code are entered at Ignite."
+msgstr "密碼同雙重認證碼喺 Ignite 嗰邊入。"
+
+msgid "Sign-in only works at %(host)s."
+msgstr "要喺 %(host)s 先登入到。"
+
+msgid "Go to %(host)s"
+msgstr "去 %(host)s"
+
+msgid "Could not reach Ignite. Please try again in a moment."
+msgstr "連唔到 Ignite，過一陣再試。"
+
+msgid "Sign-in was cancelled, or this account is not allowed to sign in to this site."
+msgstr "登入取消咗，或者呢個帳戶冇權限登入呢個網站。"
+
+msgid "This account is not allowed to sign in to this site."
+msgstr "呢個帳戶冇權限登入呢個網站。"
+
+msgid "Sign-in failed. Please try again."
+msgstr "登入唔成功，請再試一次。"
+
 #~ msgid "Details · plane-history"
 #~ msgstr "詳細 · plane-history"
-
-#~ msgid "Sign in · plane-history"
-#~ msgstr "登入 · plane-history"
 
 #~ msgid "Change password · plane-history"
 #~ msgstr "改密碼 · plane-history"
@@ -381,17 +411,11 @@ msgstr "登入失敗次數太多，請 %(minutes)d 分鐘後再試。"
 #~ msgid "Day: {day} | Aircraft: {count} | Sort: {sort}"
 #~ msgstr "Day: {day} | Aircraft: {count} | Sort: {sort}"
 
-#~ msgid "Sign in to plane-history"
-#~ msgstr "登入 plane-history"
-
 #~ msgid "Username"
 #~ msgstr "Username"
 
 #~ msgid "Password"
 #~ msgstr "密碼"
-
-#~ msgid "Sign in"
-#~ msgstr "登入"
 
 #~ msgid "Wrong username or password"
 #~ msgstr "Username 或密碼錯誤"

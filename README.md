@@ -61,7 +61,8 @@ push.connie.hk (HMAC)
 - ICAO 前面 sprinkle category emoji：🚁 直升機（A7）、🪁 滑翔機（B1）、🎈 氣球 / UAV（B2/B6）、🚗 地面車（C\*）；客機留白避免 noise
 - 三套 i18n（繁中 / 日 / 英）：Django gettext + .po + JavaScriptCatalog（`/about/` 完整 swap，其他 page 過渡期仍用 legacy STRINGS dict）
 - Django 內建 auth + custom login template（`/accounts/login/`；舊 `/login` 301 redirect）
-- 登入保護：同一個 IP 15 分鐘內錯 10 次、同一個用戶名 1 個鐘內錯 20 次就暫時鎖（`manage.py unlock_login` 即刻解）；經反向代理嘅 http 可以 301 去 https、https 發出嘅 cookie 加 `Secure`、可以開 HSTS（`src/config.json` → `django`）
+- 可以改用 Ignite（自己架設嘅 OpenID Connect 登入服務）登入：`src/config.json` 嘅 `ignite` 填齊之後，登入頁得返一個「用 Ignite 登入」掣，密碼同雙重認證喺 Ignite 嗰邊入，呢度唔再驗本機密碼（`/admin/` 都係），淨係指定角色（預設 `admin`）嘅帳戶入得；設定睇下面 `ignite` 嗰項
+- 登入保護（本機密碼登入；經 Ignite 登入就由 Ignite 嗰邊擋）：同一個 IP 15 分鐘內錯 10 次、同一個用戶名 1 個鐘內錯 20 次就暫時鎖（`manage.py unlock_login` 即刻解）；經反向代理嘅 http 可以 301 去 https、https 發出嘅 cookie 加 `Secure`、可以開 HSTS（`src/config.json` → `django`）
 - 私隱：未登入見到嘅覆蓋圖用化整咗嘅圓心（0.05° 格，唔係接收機真座標）；`/api/aircraft/track` 一次最多攞 12 個鐘，未登入按訪客 IP 限速
 - 凡係接收站收得到嘅 aircraft，都當作「屋企收到」
 - Push 規則（`/push-rules/`，login 後可改）：按 callsign / icao / registration / type / route / country 前綴 match，中咗 + 已 enrich 就送 push（每機每日一次 dedup）；等約 3 分鐘都補唔到登記就用 hex 照送，送唔到會隔 1、2、5、10、30 分鐘再試（每機每日最多 8 次）。預設 HKE / Hong Kong Express（`HKE confirm: <flight no> | <reg> | <from>>HKG`）
@@ -101,6 +102,7 @@ cp src/config.example.json src/config.json
 - `django.trusted_proxies` + `django.client_ip_header`：反向代理嘅 IP，同佢轉交訪客 IP 嘅 header（Cloudflare 係 `CF-Connecting-IP`）。登入次數限制同 API 限速靠呢兩個分訪客；冇設就一律用 `REMOTE_ADDR`
 - `django.secure_proxy_header`：邊個 header、咩值代表訪客用 https（預設 `X-Forwarded-Proto: https`）
 - `django.https_redirect` / `django.hsts_seconds`：經代理入嚟嘅 http 轉去 https、HSTS 秒數。預設關；header 設錯會令所有人不停 redirect，核對過 access log 先開
+- `ignite`（預設全部留空 = 用本機密碼登入）：`issuer`（Ignite 嘅網址）、`client_id`、`client_secret`、`redirect_uri`（`https://your-domain.example.com/auth/callback`，要同喺 Ignite 登記嗰個一模一樣）四項填齊先開；`allowed_roles`（預設 `["admin"]`）係邊啲 Ignite 角色入得嚟——呢個網站登入咗就等於擁有人（見到接收機座標、改得推送規則），唔好隨便加 `user`。喺 Ignite 登記 client：`ignite create-client --name your-domain.example.com --redirect-uri https://your-domain.example.com/auth/callback --scope role --allowed-role admin`，`client_secret` 只會顯示一次。改完要重啟 web；`manage.py check` 會講設定填咗一半或者 `redirect_uri` 對唔上。第一次經 Ignite 登入會自動開一個冇密碼嘅 Django user（用 `sub` 認人，username 係 `ignite-<sub>`，`admin` 角色係 staff + superuser）；登出只係完咗呢個網站嘅 session；登入一定要用登記咗嗰個網址（用 LAN IP 直接開嘅話頁面會指返去）。清空呢幾項再重啟就變返本機密碼登入（原本嘅本機帳戶一直喺 DB）
 - `fr24.enabled`：開返 FR24 查詢（預設關）
 - `gap_fill.mode`：`off`（預設）/ `dry-run`（淨係講會補乜，唔寫 DB）/ `fill`
 - `globe_history`：接收機 heatmap 歷史嘅本機鏡像。`enabled`（預設 `false`）開咗每晚先會抄；`base_url` 留空 = 由 `source.aircraft_json_url` 推（`…/globe_history/`）；`start_date` 係向後補到邊日為止；`rate_per_sec`（預設 3，硬上限 5）同 `max_requests`（預設一晚 3000 個，0 = 唔限）係對接收機嘅限速；`alert` 開咗之後連續兩晚冇抄到新檔會 push；`track_source` 係 `/aircraft/<icao>/` 畫航跡用邊個來源（`auto` 預設：鏡像齊就用鏡像嘅 15 秒位置；`fallback`：raw 清走咗先用；`off`：唔用）；`public`（預設 `false`）開咗之後未登入先睇到鏡像嘅航跡
@@ -129,7 +131,7 @@ python3.14 -m venv .venv
 
 # 2. fake-initial（連返舊 MySQL table 但唔重 create）
 .venv/bin/python manage.py migrate --fake-initial
-.venv/bin/python manage.py createsuperuser
+.venv/bin/python manage.py createsuperuser   # 用 Ignite 登入就唔使開本機帳戶（睇 `ignite` 設定）
 
 # 3. 試跑 pipeline
 .venv/bin/python manage.py ingest_pipeline
@@ -205,7 +207,7 @@ done
 - `manage.py seed_first_seen`：由 `aircraft_passes` 同 registry 起好 `first_seen` 表（每架機／每款機型／每個航空公司代號第一次見嘅記錄，「第一次見」push 靠佢知道乜嘢係新）。預設淨係預覽，`--apply` 先寫；可以重複跑，只補未有嘅
 - `manage.py restore_raw_archive`：將 `data/raw-archive/` 嘅日檔讀返入 `sightings_raw`（由備份還原 DB 之後用，見下面「備份」）。淨係補 MySQL 一行都冇嘅日子，預設淨係睇保留期（30 日）入面嘅；預設淨係預覽，`--apply` 先寫。`--from` / `--to` 揀 UTC 日，`--new-ids` 由 MySQL 派新 id（存檔入面嘅 id 撞咗現有 row 先要），`--include-expired` 連過咗保留期嘅都寫（pipeline 下一轉 prune 會刪返，臨時分析先用）
 - `manage.py restore_drill`：還原演習（見下面「備份」）：將備份還原入一個用完即棄嘅 MySQL container 再驗，唔掂現有嘅 DB；`--dump` / `--tail` 指定備份檔，`--raw-days` 驗 raw 存檔最新幾多日。結果寫入 `data/restore-drill.json`
-- `manage.py unlock_login`：清走登入失敗計數，即刻解鎖
+- `manage.py unlock_login`：清走登入失敗計數，即刻解鎖（本機密碼登入先用到）
 
 過渡期：management command 全部 thin wrapper（`tracking/services/runner.py` → `subprocess.run`），裡面跑舊 `src/*.py` 嘅 logic。第二期可以慢慢 refactor 入 `tracking/services/` + `enrichment/services/` 做 import 模式。
 
@@ -223,7 +225,7 @@ done
 - `data/stats-cache.json`：`/api/stats` + `/api/discover` 嘅每小時統計快照（`refresh_stats_cache` 寫，web request 只讀）
 - `data/rare-ranking.json`：最近 14 日嘅每日稀客排行（`refresh_stats_cache` 寫，`/api/rare` 只讀）
 - `data/year-review/<年>.json`：年度回顧（`daily_maintenance` 寫，`/api/year/<年>` 只讀）；同目錄嘅 `range-cache.json` 係逐日最遠距離嘅內部 cache，唔會 serve
-- `data/login-throttle/`：登入失敗計數（檔案 cache，gunicorn 幾個 worker 共用）
+- `data/login-throttle/`：登入失敗計數（檔案 cache，gunicorn 幾個 worker 共用；本機密碼登入先用到）
 - `data/.gap-fill-state.json` / `data/.reg-lookup-attempts.json`：補缺口同接收機頁面查詢嘅狀態
 - `data/restore-drill.json`：上次還原演習嘅結果（`restore_drill` 寫，`healthcheck_alert` 讀）
 - `data/globe_history/YYYY/MM/DD/heatmap/NN.bin.ttf`：接收機 heatmap 歷史嘅鏡像（`sync_globe_history` 寫，內容同接收機嗰邊一樣；全年約 150 MB）；同目錄嘅 `mirror-state.json` 記低接收機本身冇嘅 slot 同上次抄嘅結果

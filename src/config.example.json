@@ -40,6 +40,15 @@
     "https_redirect": false,
     "hsts_seconds": 0
   },
+  "ignite": {
+    "issuer": "",
+    "client_id": "",
+    "client_secret": "",
+    "redirect_uri": "",
+    "allowed_roles": [
+      "admin"
+    ]
+  },
   "fr24": {
     "enabled": false
   },

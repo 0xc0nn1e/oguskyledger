@@ -12,6 +12,7 @@ from django.http import HttpResponse
 from django.template.loader import get_template
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from planehistory import settings as project_settings
 from web import login_throttle
 from web.clientip import client_ip, client_net, is_direct_lan
 from web.middleware import (
@@ -256,8 +257,14 @@ class ClientNetTests(SimpleTestCase):
         self.assertEqual(client_net(RequestFactory().get('/', REMOTE_ADDR='not-an-ip')), 'not-an-ip')
 
 
+# 呢部機嘅 config.json 可能開咗 Ignite 登入（冇密碼 backend，睇 web/ignite.py）；
+# 測本機密碼登入嘅 test 一律釘返做密碼模式，唔理部機填咗乜。
+_PASSWORD_LOGIN = {'IGNITE_ENABLED': False,
+                   'AUTHENTICATION_BACKENDS': project_settings._auth_backends(False)}
+
+
 @override_settings(CACHES=_THROTTLE_CACHES, TRUSTED_PROXIES=frozenset({'10.0.0.2'}),
-                   CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+                   CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP', **_PASSWORD_LOGIN)
 class LoginThrottleTests(SimpleTestCase):
     """登入錯太多次就暫時鎖（web/login_throttle.py）。全程唔掂 DB：鎖住嗰陣去唔到驗密碼。"""
 
@@ -354,6 +361,7 @@ class LoginThrottleTests(SimpleTestCase):
         self.assertEqual(login_throttle.locked_seconds(self._lan(), 'alice'), 0)
 
 
+@override_settings(**_PASSWORD_LOGIN)
 class AuthSurfaceTests(SimpleTestCase):
     """登入相關嘅入口收窄：冇 password reset、API 唔收 Basic auth。"""
 

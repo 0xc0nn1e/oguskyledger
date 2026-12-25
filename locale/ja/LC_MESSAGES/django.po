@@ -39,11 +39,41 @@ msgstr "稼働時間"
 msgid "Too many failed sign-in attempts. Try again in %(minutes)d min."
 msgstr "ログインの失敗回数が多すぎます。%(minutes)d 分後にもう一度お試しください。"
 
+msgid "Sign in · plane-history"
+msgstr "ログイン · plane-history"
+
+msgid "Sign in to plane-history"
+msgstr "ログイン"
+
+msgid "Sign in"
+msgstr "ログイン"
+
+msgid "Sign in with Ignite"
+msgstr "Ignite でログイン"
+
+msgid "Your password and two-factor code are entered at Ignite."
+msgstr "パスワードと二要素認証コードは Ignite で入力します。"
+
+msgid "Sign-in only works at %(host)s."
+msgstr "ログインは %(host)s でのみ行えます。"
+
+msgid "Go to %(host)s"
+msgstr "%(host)s を開く"
+
+msgid "Could not reach Ignite. Please try again in a moment."
+msgstr "Ignite に接続できません。しばらくしてからもう一度お試しください。"
+
+msgid "Sign-in was cancelled, or this account is not allowed to sign in to this site."
+msgstr "ログインがキャンセルされたか、このアカウントではこのサイトにログインできません。"
+
+msgid "This account is not allowed to sign in to this site."
+msgstr "このアカウントではこのサイトにログインできません。"
+
+msgid "Sign-in failed. Please try again."
+msgstr "ログインに失敗しました。もう一度お試しください。"
+
 #~ msgid "Details · plane-history"
 #~ msgstr "詳細 · plane-history"
-
-#~ msgid "Sign in · plane-history"
-#~ msgstr "ログイン · plane-history"
 
 #~ msgid "Change password · plane-history"
 #~ msgstr "パスワード変更 · plane-history"
@@ -387,17 +417,11 @@ msgstr "ログインの失敗回数が多すぎます。%(minutes)d 分後にも
 #~ msgid "Day: {day} | Aircraft: {count} | Sort: {sort}"
 #~ msgstr "Day: {day} | Aircraft: {count} | Sort: {sort}"
 
-#~ msgid "Sign in to plane-history"
-#~ msgstr "ログイン"
-
 #~ msgid "Username"
 #~ msgstr "ユーザー名"
 
 #~ msgid "Password"
 #~ msgstr "パスワード"
-
-#~ msgid "Sign in"
-#~ msgstr "ログイン"
 
 #~ msgid "Wrong username or password"
 #~ msgstr "ユーザー名またはパスワードが違います"

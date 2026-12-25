@@ -33,6 +33,12 @@
     padding: 9px 0; cursor: pointer; text-transform: uppercase;
   }
   .login-card button:hover { background: rgba(127,255,212,0.18); }
+  .login-card button:focus-visible { outline: 1px solid var(--mint); outline-offset: 2px; }
+  .login-card .note {
+    margin: 14px 0 0; color: var(--muted); font-size: 10px; letter-spacing: 0.5px;
+    line-height: 1.6; text-align: center;
+  }
+  .login-card .note a { color: var(--mint); }
   .login-card .err {
     background: rgba(255,90,90,0.10); border: 0.5px solid rgba(255,120,120,0.4);
     border-radius: 4px; padding: 8px 10px; margin-bottom: 14px;
@@ -49,6 +55,23 @@
     <div class="err">{{ form.non_field_errors|join:" · " }}</div>
   {% endif %}
 
+  {% if ignite %}
+    {# 經 Ignite 登入（web/ignite.py）：呢度冇密碼欄，密碼同雙重認證喺 Ignite 嗰邊入 #}
+    {% if auth_error %}<div class="err">{{ auth_error }}</div>{% endif %}
+    {% if registered_host %}
+      <p class="note">
+        {% blocktrans with host=registered_host %}Sign-in only works at {{ host }}.{% endblocktrans %}<br>
+        <a href="{{ registered_login_url }}">{% blocktrans with host=registered_host %}Go to {{ host }}{% endblocktrans %}</a>
+      </p>
+    {% else %}
+      <form method="post" action="{% url 'ignite-login' %}">
+        {% csrf_token %}
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <button type="submit" autofocus>{% trans "Sign in with Ignite" %}</button>
+      </form>
+      <p class="note">{% trans "Your password and two-factor code are entered at Ignite." %}</p>
+    {% endif %}
+  {% else %}
   <form method="post">
     {% csrf_token %}
     <div class="field">
@@ -62,5 +85,6 @@
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
     <button type="submit">{% trans "Sign in" %}</button>
   </form>
+  {% endif %}
 </div>
 {% endblock %}
